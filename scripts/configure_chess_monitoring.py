@@ -1,4 +1,4 @@
-"""Идемпотентно создаёт отдельный дашборд YDB; требует административный SDK, не runtime."""
+"""Дашборд тестового навыка и YDB; требует административный SDK, не runtime."""
 
 import subprocess
 import time
@@ -12,11 +12,30 @@ def queries():
         return f'{{project="folder__{FOLDER}",cluster="default",service="__ydb__",name="{name}"}}'
 
     used, limit = metric('resources.storage.used_bytes'), metric('resources.storage.limit_bytes')
+
+    def app(name):
+        return f'{{project="folder__{FOLDER}",cluster="testing",service="alice-chess",name="{name}"}}'
+
+    def function(name):
+        return (
+            f'{{project="folder__{FOLDER}",cluster="default",service="__serverless-functions__",'
+            'resource_id="d4e8q2rnrsp61kcn3n2c|d4ejp5195b9ehust1eed",'
+            f'name="{name}"}}'
+        )
+
     return [
         ('Размер YDB, байты', [used, limit]),
         ('Заполнение YDB, % — пороги 70 / 85', [f'100 * {used} / {limit}']),
         ('Прирост за 24 часа, байты', [f'{used} - shift({used}, 1d)']),
         ('Размер базы данных, байты', [metric('database_size')]),
+        ('Голосовые запросы за минуту', [app('chess_requests')]),
+        ('События ошибок за минуту', [function('chess_shared_errors'), app('chess_ydb_errors|chess_import_errors')]),
+        ('Обработчик дольше 3 секунд, за минуту', [app('chess_over_3s')]),
+        ('Выполнение функций: среднее и максимум, мс', [function('functions_avg_duration|functions_max_duration')]),
+        (
+            'Инициализация и очередь функций: максимум, мс',
+            [function('functions_max_init_duration|functions_max_queue_duration')],
+        ),
     ]
 
 
@@ -52,8 +71,8 @@ def configure():
         widget.position.w, widget.position.h = 18, 8
         widget.chart.id = f'chess{index}'
         widget.chart.title = title
-        for selector in selectors:
-            widget.chart.queries.targets.add(query=selector, text_mode=True)
+        for target_index, selector in enumerate(selectors):
+            widget.chart.queries.targets.add(query=selector, text_mode=True, name=chr(ord('A') + target_index))
         widgets.append(widget)
     common = dict(name=NAME, title='Голосовые шахматы — YDB', labels={'app': 'alice-chess'}, widgets=widgets)
     if existing:
@@ -79,7 +98,7 @@ def configure():
     result = Dashboard()
     operation.response.Unpack(result)
     saved = client.Get(GetDashboardRequest(dashboard_id=result.id), timeout=15)
-    assert len(saved.widgets) == 4
+    assert list(saved.widgets) == widgets
     print('Dashboard verified:', saved.id)
     return saved.id
 

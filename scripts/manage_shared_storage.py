@@ -3,16 +3,17 @@
 import argparse
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def prepare(compact=False):
+def prepare(compact=False, prune_auth=False):
     import ydb
 
-    from shared_chess.maintenance import compact_owner
+    from shared_chess.maintenance import compact_owner, prune_auth_record
     from shared_chess.ydb_repository import YdbRepository
 
     token = subprocess.run(
@@ -25,6 +26,19 @@ def prepare(compact=False):
     repo = YdbRepository(endpoint, database, 'test_chess_', driver=driver)
     try:
         repo.create_schema()
+        if prune_auth:
+            scanned = []
+            for table in ('pairings', 'device_sessions'):
+                rows = repo.pool.execute_with_retries(
+                    f'SELECT owner_id, record_id FROM `test_chess_{table}` LIMIT 10001'
+                )
+                keys = [(table, row.owner_id, row.record_id) for result in rows for row in result.rows]
+                if len(keys) > 10000:
+                    raise RuntimeError('Auth migration bound exceeded; use a paginated offline migration')
+                scanned.extend(keys)
+            now = time.time()
+            removed = sum(prune_auth_record(repo, table, owner, key, now) for table, owner, key in scanned)
+            print(f'Pruned {removed} expired/revoked auth records; inspected {len(scanned)}')
         if compact:
             owners = defaultdict(list)
             # Пилотная миграция ограничена 2000 командами на владельца.
@@ -49,8 +63,9 @@ def prepare(compact=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compact', action='store_true')
+    parser.add_argument('--prune-auth', action='store_true', help='Удалить истёкшие коды, лимитеры и сессии')
     parser.add_argument('--apply', action='store_true', help='Явно разрешить изменение тестовой схемы/журнала')
     args = parser.parse_args()
     if not args.apply:
         parser.error('Для записи в тестовую YDB требуется --apply')
-    prepare(args.compact)
+    prepare(args.compact, args.prune_auth)

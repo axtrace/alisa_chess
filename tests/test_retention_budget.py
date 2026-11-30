@@ -225,3 +225,27 @@ def test_old_journal_is_compacted_without_forgetting_old_keys(core):
     with pytest.raises(ServiceError) as error:
         service.execute('owner', '0', command(service, 'new_game'))
     assert error.value.code == 'COMMAND_EXPIRED'
+
+
+@pytest.mark.parametrize(
+    ('table', 'row', 'removed'),
+    [
+        ('pairings', {'expires': 999}, True),
+        ('pairings', {'expires': 1001}, False),
+        ('pairings', {'start': 700, 'count': 5}, True),
+        ('pairings', {'start': 701, 'count': 5}, False),
+        ('device_sessions', {'expires': 1000}, True),
+        ('device_sessions', {'expires': 1001, 'revoked': True}, True),
+        ('device_sessions', {'expires': 1001, 'revoked': False}, False),
+        ('device_sessions', {'expires': None}, False),
+    ],
+)
+def test_auth_pruning_rechecks_current_record(core, table, row, removed):
+    from shared_chess.maintenance import prune_auth_record
+
+    repo, _, _, _ = core
+    repo.atomic(lambda tx: tx.put(table, 'auth', 'scanned-key', row))
+    assert prune_auth_record(repo, table, 'auth', 'scanned-key', 1000) is removed
+    assert repo.atomic(lambda tx: tx.get(table, 'auth', 'scanned-key')) == (None if removed else row)
+    with pytest.raises(ValueError):
+        prune_auth_record(repo, 'request_guards', 'auth', 'scanned-key', 1000)
