@@ -249,3 +249,13 @@ def test_auth_pruning_rechecks_current_record(core, table, row, removed):
     assert repo.atomic(lambda tx: tx.get(table, 'auth', 'scanned-key')) == (None if removed else row)
     with pytest.raises(ValueError):
         prune_auth_record(repo, 'request_guards', 'auth', 'scanned-key', 1000)
+
+
+def test_import_validation_failure_is_counted_without_writing_player(core, monkeypatch):
+    repo, service, _, _ = core
+    counter = Mock()
+    monkeypatch.setattr('shared_chess.service.emit_counter', counter)
+    with pytest.raises(ValueError) as error:
+        service.import_legacy('owner', {'board_state': 'invalid-fen', 'user_color': 'WHITE'})
+    assert repo.atomic(lambda tx: tx.get('players', 'owner')) is None
+    counter.assert_called_once_with('skill.import.error', tags={'kind': type(error.value).__name__})
