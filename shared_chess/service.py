@@ -362,6 +362,15 @@ class GameService:
         return state
 
     def import_legacy(self, owner, snapshot):
+        try:
+            result = self._import_legacy(owner, snapshot)
+        except Exception as error:
+            emit_counter('skill.import.error', tags={'kind': type(error).__name__})
+            raise
+        emit_counter('skill.import.success')
+        return result
+
+    def _import_legacy(self, owner, snapshot):
         dialog = GameState.from_dict(snapshot).to_dict()
         state = SharedGameState.import_legacy(snapshot) if dialog['user_color'] else None
         game_id = str(uuid.uuid4())
@@ -388,10 +397,4 @@ class GameService:
             )
             return self._snapshot(tx, owner)
 
-        try:
-            result = self.repository.atomic(migrate)
-        except Exception as error:
-            emit_counter('skill.import.error', tags={'kind': type(error).__name__})
-            raise
-        emit_counter('skill.import.success')
-        return result
+        return self.repository.atomic(migrate)
