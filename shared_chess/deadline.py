@@ -17,7 +17,9 @@ def remaining(default=3.0, *, reserve=0.0):
 
 @contextmanager
 def budget(seconds):
-    token = _deadline.set(time.monotonic() + seconds)
+    end = time.monotonic() + seconds
+    current = _deadline.get()
+    token = _deadline.set(min(current, end) if current is not None else end)
     try:
         yield
     finally:

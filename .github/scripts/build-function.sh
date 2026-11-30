@@ -45,4 +45,13 @@ from game import Game
 assert callable(importlib.import_module(sys.argv[1]).handler)
 with Game() as game:
     assert game.comp_move()
+if sys.argv[1] != 'alice_serverless':
+    import chess
+    from shared_chess.deadline import budget
+    from shared_chess.service import stockfish_move
+
+    for level in (1, 20):
+        with budget(2.5):
+            board = chess.Board()
+            assert stockfish_move(board, level) in board.legal_moves
 PY
