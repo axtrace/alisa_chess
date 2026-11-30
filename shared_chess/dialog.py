@@ -7,6 +7,7 @@ import chess
 
 from alice_chess import AliceChess
 from game import Game
+from metrics import emit_counter
 from move_extractor import MoveExtractor
 from shared_chess.moves import extract_move
 from shared_chess.state import SharedGameState
@@ -46,7 +47,8 @@ class VoiceGame(Game):
             self.board.push(move)
             self.last_move = san
             return san
-        except Exception:
+        except Exception as error:
+            emit_counter('skill.engine.error', tags={'kind': type(error).__name__})
             self.engine_failed = True
             raise
 

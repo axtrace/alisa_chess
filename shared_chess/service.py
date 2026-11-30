@@ -48,11 +48,13 @@ MESSAGES = {
 
 def stockfish_move(board, level):
     with Game(skill_level=level) as game:
-        game.engine_timeout = remaining(0.4, reserve=0.45)
+        # UCI startup includes loading the NNUE network. Reserve search/quit/commit,
+        # but do not abort a healthy cold engine after just 400 ms.
+        game.engine_timeout = remaining(1.5, reserve=0.65)
         game.board = board.copy(stack=True)
         game.set_skill_level(level)
-        game.engine.timeout = remaining(0.1, reserve=0.45)
-        game.time_level = min(game.time_level, remaining(1.0, reserve=0.45))
+        game.engine.timeout = remaining(0.15, reserve=0.45)
+        game.time_level = min(game.time_level, remaining(1.0, reserve=0.6))
         move_san = game.comp_move()
         if not move_san:
             raise RuntimeError('Stockfish did not return a move')

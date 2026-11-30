@@ -1,5 +1,7 @@
 import copy
 import sqlite3
+import sys
+import textwrap
 from unittest.mock import Mock
 
 import chess
@@ -96,6 +98,15 @@ def test_deadline_reserves_time_for_commit(monkeypatch):
             remaining(1.0, reserve=0.45)
 
 
+def test_nested_budget_cannot_extend_outer_deadline(monkeypatch):
+    clock = Mock(return_value=10.0)
+    monkeypatch.setattr('shared_chess.deadline.time.monotonic', clock)
+    with budget(2.5):
+        clock.return_value = 12.0
+        with budget(2.5):
+            assert remaining() == pytest.approx(0.5)
+
+
 def test_stockfish_limit_adapts_after_startup_and_always_quits(monkeypatch):
     game = Mock()
     game.time_level = 2.0
@@ -107,6 +118,75 @@ def test_stockfish_limit_adapts_after_startup_and_always_quits(monkeypatch):
     assert stockfish_move(chess.Board(), 20).uci() == 'e2e4'
     assert game.time_level == 0.2
     game.__exit__.assert_called_once()
+
+
+def test_slow_uci_startup_still_returns_move_and_closes_process(tmp_path, monkeypatch):
+    # A real UCI subprocess, not the global engine mock. The previous 400 ms
+    # timeout fails during this startup before it can return any move.
+    executable = tmp_path / 'slow_uci.py'
+    executable.write_text(
+        textwrap.dedent("""\
+        import sys
+        import time
+
+        for line in sys.stdin:
+            command = line.strip()
+            if command == 'uci':
+                time.sleep(0.55)
+                print('option name Skill Level type spin default 1 min 0 max 20', flush=True)
+                print('uciok', flush=True)
+            elif command == 'isready':
+                print('readyok', flush=True)
+            elif command.startswith('go'):
+                print('bestmove e2e4', flush=True)
+            elif command == 'quit':
+                break
+        """),
+        encoding='utf-8',
+    )
+    engines = []
+
+    def launch(command, **options):
+        engine = chess.engine.SimpleEngine.popen(chess.engine.UciProtocol, [sys.executable, str(executable)], **options)
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr('chess.engine.SimpleEngine.popen_uci', launch)
+    with budget(2.5):
+        assert stockfish_move(chess.Board(), 20).uci() == 'e2e4'
+    assert len(engines) == 1
+    assert engines[0].returncode.result(timeout=1) == 0
+
+
+def test_api_voice_budget_includes_authentication(core, monkeypatch):
+    from shared_chess.api import ChessApi
+
+    _, service, auth, _ = core
+    clock = Mock(return_value=10.0)
+    monkeypatch.setattr('shared_chess.deadline.time.monotonic', clock)
+
+    def authenticate(*args):
+        clock.return_value = 12.0
+        assert remaining() == pytest.approx(0.5)
+        return {'owner': 'owner'}
+
+    monkeypatch.setattr(auth, 'authenticate', authenticate)
+    status, reply = ChessApi(service, auth).dispatch('POST', '/v1/skill', alice_event(0, ''))
+    assert status == 200
+    assert reply['response']['text']
+    assert remaining() == 3.0  # Context is reset after the request.
+
+
+def test_caught_voice_engine_failure_is_counted_and_preserves_position(core, monkeypatch):
+    _, service, auth, _ = core
+    snapshot = start(service)
+    service.engine = Mock(side_effect=TimeoutError('UCI startup timed out'))
+    counter = Mock()
+    monkeypatch.setattr('shared_chess.dialog.emit_counter', counter)
+    reply = SharedAlice(service, auth).handle(alice_event(1, 'e2e4'), 'owner')
+    assert reply['response']['text']
+    assert service.current('owner')['fen'] == snapshot['fen']
+    counter.assert_called_once_with('skill.engine.error', tags={'kind': 'TimeoutError'})
 
 
 def test_rollback_duplicate_ydb_reference_is_valid_response():

@@ -6,7 +6,9 @@ import uuid
 
 from pydantic import ValidationError
 
+from metrics import measure_skill_request
 from shared_chess.alice import SharedAlice
+from shared_chess.deadline import budget
 from shared_chess.service import ServiceError
 
 logger = logging.getLogger(__name__)
@@ -26,8 +28,9 @@ class ChessApi:
             if method == 'POST' and path == '/v1/pairings/status':
                 return 200, self.auth.pairing_status(body['pairing_id'], body['poll_secret'])
             if method == 'POST' and path == '/v1/skill':
-                session = self.auth.authenticate(token, 'skill')
-                return 200, SharedAlice(self.service, self.auth).handle(body, session['owner'])
+                with budget(2.5), measure_skill_request('api-skill'):
+                    session = self.auth.authenticate(token, 'skill')
+                    return 200, SharedAlice(self.service, self.auth).handle(body, session['owner'])
             session = self.auth.authenticate(token)
             owner, device = session['owner'], session['device_id']
             if method == 'GET' and path == '/v1/games/current':
@@ -60,6 +63,14 @@ class ChessApi:
 
 
 def cloud_handler(event, context):
+    if event.get('path') == '/v1/skill':
+        # Include cold runtime/YDB initialization, not just authenticated dispatch.
+        with budget(2.5), measure_skill_request('api-skill'):
+            return _cloud_handler(event, context)
+    return _cloud_handler(event, context)
+
+
+def _cloud_handler(event, context):
     import base64
 
     from shared_chess.runtime import services
