@@ -157,3 +157,4 @@ SQLite доступна при явном `CHESS_STORAGE=sqlite` для лока
 - [Навигация по схемам](diagrams/readme.md).
 - [Протокол голосового навыка](api.md).
 - [Поставка через GitHub Actions](deployment.md).
+- [Подготовка YDB к проду: ответ за 3 секунды и последние 10 команд](ydb-production-rollout.md).

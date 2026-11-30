@@ -10,8 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from game import Game
 from game_state import GameState
+from metrics import emit_counter
+from shared_chess.deadline import remaining
 from shared_chess.moves import extract_move
 from shared_chess.repository import encode
+from shared_chess.retention import remember
 from shared_chess.state import SharedGameState
 
 
@@ -45,9 +48,11 @@ MESSAGES = {
 
 def stockfish_move(board, level):
     with Game(skill_level=level) as game:
+        game.engine_timeout = remaining(0.4, reserve=0.45)
         game.board = board.copy(stack=True)
         game.set_skill_level(level)
-        game.time_level = min(game.time_level, 1.0)
+        game.engine.timeout = remaining(0.1, reserve=0.45)
+        game.time_level = min(game.time_level, remaining(1.0, reserve=0.45))
         move_san = game.comp_move()
         if not move_san:
             raise RuntimeError('Stockfish did not return a move')
@@ -127,7 +132,15 @@ class GameService:
         return self.repository.atomic(read)
 
     def result(self, owner, operation_id):
-        record = self.repository.atomic(lambda tx: tx.get('commands', owner, operation_id))
+        def read(tx):
+            record = tx.get('commands', owner, operation_id)
+            if not record and tx.get('request_guards', owner, operation_id):
+                raise ServiceError(
+                    'COMMAND_EXPIRED', 'Результат старой команды уже удалён. Команда не выполнена повторно.', 410
+                )
+            return record
+
+        record = self.repository.atomic(read)
         return (
             record.get('result')
             if record and record['status'] == 'DONE'
@@ -147,6 +160,10 @@ class GameService:
                 raise ServiceError('IDEMPOTENCY_KEY_REUSED', 'Этот номер запроса уже использован для другой команды.')
             if saved and saved['status'] == 'DONE':
                 return {'result': saved['result']}
+            if not saved and tx.get('request_guards', owner, operation_id):
+                raise ServiceError(
+                    'COMMAND_EXPIRED', 'Результат старой команды уже удалён. Команда не выполнена повторно.', 410
+                )
             player = tx.get('players', owner) or {'game_id': None, 'generation': 0}
             locked = player.get('operation')
             if locked and player['lease_until'] > now:
@@ -286,6 +303,8 @@ class GameService:
                 result['alice_reply'] = save_reply_in_transaction(tx, owner, context, result, state, response)
             live.update(status='DONE', result=result)
             tx.put('commands', owner, operation_id, live)
+            remember(tx, owner, player, operation_id)
+            tx.put('players', owner, '', player)
             return result
 
         return self.repository.atomic(commit)
@@ -367,4 +386,10 @@ class GameService:
             )
             return self._snapshot(tx, owner)
 
-        return self.repository.atomic(migrate)
+        try:
+            result = self.repository.atomic(migrate)
+        except Exception as error:
+            emit_counter('skill.import.error', tags={'kind': type(error).__name__})
+            raise
+        emit_counter('skill.import.success')
+        return result

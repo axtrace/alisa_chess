@@ -4,7 +4,7 @@ import os
 
 from alice_state import has_account, player_state, player_state_update
 from logging_config import setup_logging
-from metrics import measure_skill_request
+from metrics import emit_counter, measure_skill_request
 from shared_chess.replies import inline_state
 
 setup_logging()
@@ -13,7 +13,7 @@ setup_logging()
 def handler(event, context):
     from shared_chess.deadline import budget
 
-    with budget(3.5), measure_skill_request('pilot'):
+    with budget(2.5), measure_skill_request('pilot'):
         return _handle(event, context)
 
 
@@ -84,7 +84,8 @@ def _handle(event, context):
         if mode == 'linked_token':
             owner = auth.authenticate(access_token, 'skill')['owner']
         return SharedAlice(service, auth).handle(event, owner)
-    except Exception:
+    except Exception as error:
+        emit_counter('skill.shared.error', tags={'kind': type(error).__name__})
         response, state = inline_state(
             session.get('message_id'), 'Общая партия временно недоступна. Позиция сохранена.'
         )

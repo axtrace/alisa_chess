@@ -78,6 +78,12 @@ class AliceChess:
             # Возвращаем предыдущий ответ из session_state
             previous_response = session_state.get('previous_response', {})
             if previous_response:
+                if 'text' not in previous_response:
+                    return {
+                        'text': 'Предыдущая реплика недоступна. Позиция сохранена.',
+                        'tts': 'Предыдущая реплика недоступна. Позиция сохранена.',
+                        'end_session': False,
+                    }
                 return previous_response
             else:
                 return {'text': 'Повторный запрос пропущен', 'tts': 'Повторный запрос пропущен', 'end_session': False}
