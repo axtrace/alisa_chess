@@ -10,7 +10,7 @@ sequenceDiagram
     participant G as Game
     participant E as Stockfish 14.1
     D->>F: Запрос, state.user / state.application и state.session
-    Note over F,A: Аккаунт — user; аноним — application
+    Note over F,A: Аккаунт — user<br/>Аноним — application
     F->>A: handle_request(event)
     alt Дубликат message_id
         A-->>F: previous_response из session_state

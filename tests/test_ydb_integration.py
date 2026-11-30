@@ -7,6 +7,47 @@ import pytest
 
 
 @pytest.mark.skipif(os.environ.get('CHESS_YDB_INTEGRATION') != '1', reason='Нужна явно разрешённая тестовая YDB')
+def test_ydb_prunes_commands_and_preserves_expired_guard():
+    from shared_chess.alice import SharedAlice
+    from shared_chess.auth import DeviceAuth
+    from shared_chess.service import GameService, ServiceError
+    from shared_chess.ydb_repository import YdbRepository
+
+    prefix = os.environ['YDB_TABLE_PREFIX']
+    assert prefix.startswith('test_chess_')
+    repo = YdbRepository(os.environ['YDB_ENDPOINT'], os.environ['YDB_DATABASE'], prefix)
+    try:
+        owner = 'retention-integration-' + str(uuid.uuid4())
+        alice = SharedAlice(GameService(repo), DeviceAuth(repo))
+        event = {
+            'session': {
+                'skill_id': 'synthetic',
+                'session_id': str(uuid.uuid4()),
+                'message_id': 0,
+                'user': {'user_id': 'synthetic'},
+            },
+            'state': {},
+            'request': {'command': 'помощь'},
+        }
+        for index in range(12):
+            event['session']['message_id'] = index
+            response = alice.handle(event, owner)
+            assert 'недоступно' not in response['response']['text']
+        from shared_chess.repository import encode
+
+        key = encode(['alice', 'synthetic', event['session']['session_id'], 0])
+        assert repo.atomic(lambda tx: tx.get('commands', owner, key)) is None
+        assert repo.atomic(lambda tx: tx.get('request_guards', owner, key)) == {'done': True}
+        with pytest.raises(ServiceError) as error:
+            alice.service.result(owner, key)
+        assert error.value.code == 'COMMAND_EXPIRED'
+        latest = repo.atomic(lambda tx: tx.get('players', owner))
+        assert len(latest['recent_commands']) == 10
+    finally:
+        repo.close()
+
+
+@pytest.mark.skipif(os.environ.get('CHESS_YDB_INTEGRATION') != '1', reason='Нужна явно разрешённая тестовая YDB')
 def test_ydb_transactions_and_command_replay():
     import chess
 

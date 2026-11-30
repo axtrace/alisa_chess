@@ -1,0 +1,56 @@
+"""Подготовка схемы до поставки, уплотнение старого журнала после обновления обеих функций."""
+
+import argparse
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+
+def prepare(compact=False):
+    import ydb
+
+    from shared_chess.maintenance import compact_owner
+    from shared_chess.ydb_repository import YdbRepository
+
+    token = subprocess.run(
+        ['yc', 'iam', 'create-token'], capture_output=True, text=True, check=True, timeout=30
+    ).stdout.strip()
+    credentials = ydb.AccessTokenCredentials(token)
+    endpoint = 'grpcs://ydb.serverless.yandexcloud.net:2135'
+    database = '/ru-central1/b1gtsmd34503k985ndgb/etnkf4jq5020ksn7e0go'
+    driver = ydb.Driver(endpoint=endpoint, database=database, credentials=credentials)
+    repo = YdbRepository(endpoint, database, 'test_chess_', driver=driver)
+    try:
+        repo.create_schema()
+        if compact:
+            owners = defaultdict(list)
+            # Пилотная миграция ограничена 2000 командами на владельца.
+            # При превышении останавливается до удаления, а не урезает журнал молча.
+            rows = repo.pool.execute_with_retries('SELECT owner_id, record_id FROM `test_chess_commands` LIMIT 10001')
+            count = 0
+            for result in rows:
+                for row in result.rows:
+                    owners[row.owner_id].append(row.record_id)
+                    count += 1
+            if count > 10000 or any(len(keys) > 2000 for keys in owners.values()):
+                raise RuntimeError('Pilot migration bound exceeded; use a paginated offline migration')
+            skipped = sum(not compact_owner(repo, owner, keys) for owner, keys in owners.items())
+            if skipped:
+                raise RuntimeError(f'{skipped} players have unfinished commands; recover and retry')
+            print(f'Compacted {len(owners)} pilot players; full history limit: 10')
+        print('Shared storage schema verified')
+    finally:
+        repo.close()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--compact', action='store_true')
+    parser.add_argument('--apply', action='store_true', help='Явно разрешить изменение тестовой схемы/журнала')
+    args = parser.parse_args()
+    if not args.apply:
+        parser.error('Для записи в тестовую YDB требуется --apply')
+    prepare(args.compact)

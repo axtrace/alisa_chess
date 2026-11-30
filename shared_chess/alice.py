@@ -5,6 +5,7 @@ import re
 import uuid
 
 from alice_state import player_state, player_state_update
+from metrics import emit_counter
 from position_query import position_query
 from request_validators.intent_validator import IntentValidator
 from shared_chess.replies import inline_state, resolve_reply
@@ -146,9 +147,11 @@ class SharedAlice:
                 {'last_message_id': message_id, 'previous_response': reply['reference']},
             )
         except ServiceError as error:
+            emit_counter('skill.shared.rejected', tags={'code': error.code})
             response, state = inline_state(message_id, error.message)
             return self._envelope(session, response, user, state)
-        except Exception:
+        except Exception as error:
+            emit_counter('skill.shared.error', tags={'kind': type(error).__name__})
             response, state = inline_state(message_id, 'Хранилище временно недоступно. Позиция сохранена.')
             return self._envelope(session, response, user, state)
 

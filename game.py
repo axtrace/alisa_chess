@@ -67,7 +67,8 @@ class Game:
         """Ленивая инициализация Stockfish engine."""
         if self._engine is None:
             with measure_stockfish('startup'):
-                self._engine = chess.engine.SimpleEngine.popen_uci('./stockfish')
+                options = {'timeout': self.engine_timeout} if hasattr(self, 'engine_timeout') else {}
+                self._engine = chess.engine.SimpleEngine.popen_uci('./stockfish', **options)
             # Конфигурируем уровень сложности при первом запуске
             self._engine.configure({'Skill Level': self.skill_level})
         return self._engine

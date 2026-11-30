@@ -7,9 +7,9 @@ from contextvars import ContextVar
 _deadline = ContextVar('chess_deadline', default=None)
 
 
-def remaining(default=3.0):
+def remaining(default=3.0, *, reserve=0.0):
     end = _deadline.get()
-    seconds = default if end is None else min(default, end - time.monotonic())
+    seconds = default if end is None else min(default, end - time.monotonic() - reserve)
     if seconds <= 0.02:
         raise TimeoutError('Request deadline reached')
     return seconds

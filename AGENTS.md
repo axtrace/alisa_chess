@@ -18,7 +18,7 @@ These are contracts that must NOT be broken. If it seems a task requires breakin
 
 1. **Stockfish is initialized lazily** ([`Game.engine`](game.py:58)). Do not call `popen_uci` in `__init__` without considering serverless cold start.
 2. **`engine.quit()` is mandatory**. The current solution is [`Game.__exit__`](game.py:179) and `with AliceChess() as alice` in [`alice_serverless.handler`](alice_serverless.py:18). Any code path that opens the engine must guarantee it is closed.
-3. **Idempotency by `message_id`**. A repeated request with the same `message_id` must return `previous_response` from `session_state` without a second engine move.
+3. **Idempotency by `message_id`**. A repeated request must never make a second engine move. The context-only handler replays `session_state.previous_response`. The shared handler retains the last 10 complete command results per player; an evicted result returns a safe expiration error. Permanent compact `request_guards` prevent re-execution after eviction.
 4. **`YANDEX.REPEAT` lives in `session_state.previous_response`**, not in `user_state_update`.
 5. **The selected player state is ALWAYS saved**, including in the catch-all: `user_state_update` for `session.user.user_id`, otherwise `application_state`. Never use the deprecated `session.user_id` as an account ID or implicitly merge the two scopes. Preserve input game state if initialization or restoration fails.
 6. **The session is NOT closed on a handler error**. `end_session: True` — only in the catastrophic catch in [`alice_serverless`](alice_serverless.py:34) and on `GAME_OVER`.
@@ -44,6 +44,11 @@ allowlist; account enrollment never enables anonymous applications. Without enro
 anonymous players use the legacy handler and application state. IAM transport checks also
 apply to application IDs; public device requests cannot authenticate with JSON IDs.
 See [anonymous games](docs/anonymous-games.md).
+Shared requests use a 2.5-second internal budget with a reserve for returning the reply.
+The engine uses the remaining budget and reserves 450 ms for commit. New schema
+(`request_guards`) must exist before deployment; an administrator prepares it explicitly with scripts/manage_shared_storage.py --apply.
+Old journal compaction is administrative, never performed in a user request.
+The rollback bridge returns a valid safe reply for a duplicate containing a YDB reference.
 
 ---
 

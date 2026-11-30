@@ -100,7 +100,12 @@ def measure_skill_request(entrypoint: str):
             _first_request = False
         emit_counter('skill.request')
         with measure_duration('skill.handler.duration_ms', tags):
-            yield
+            started = time.perf_counter()
+            try:
+                yield
+            finally:
+                if time.perf_counter() - started > 3:
+                    emit_counter('skill.request.over_3s', tags=tags)
     finally:
         _request_tags.reset(token)
 

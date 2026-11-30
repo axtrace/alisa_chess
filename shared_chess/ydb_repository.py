@@ -3,6 +3,7 @@
 import json
 import re
 
+from metrics import emit_counter, measure_duration
 from shared_chess.deadline import remaining
 from shared_chess.repository import TABLES, encode
 
@@ -43,16 +44,21 @@ class YdbRepository:
                 transaction.commit()
                 return result
 
-        return self.pool.retry_operation_sync(
-            run,
-            retry_settings=self.ydb.RetrySettings(
-                max_retries=2,
-                max_session_acquire_timeout=remaining(1.0),
-                get_session_client_timeout=remaining(1.0),
-                fast_backoff_settings=self.ydb.BackoffSettings(ceiling=2, slot_duration=0.01),
-                slow_backoff_settings=self.ydb.BackoffSettings(ceiling=2, slot_duration=0.02),
-            ),
-        )
+        try:
+            with measure_duration('skill.ydb.transaction_ms'):
+                return self.pool.retry_operation_sync(
+                    run,
+                    retry_settings=self.ydb.RetrySettings(
+                        max_retries=2,
+                        max_session_acquire_timeout=remaining(1.0),
+                        get_session_client_timeout=remaining(1.0),
+                        fast_backoff_settings=self.ydb.BackoffSettings(ceiling=2, slot_duration=0.01),
+                        slow_backoff_settings=self.ydb.BackoffSettings(ceiling=2, slot_duration=0.02),
+                    ),
+                )
+        except Exception as error:
+            emit_counter('skill.ydb.error', tags={'kind': type(error).__name__})
+            raise
 
     def close(self):
         self.pool.stop()
@@ -94,18 +100,30 @@ class YdbTransaction:
         self.cache[identity] = encode(value)
         self.writes[identity] = self.cache[identity]
 
+    def delete(self, table, owner, key):
+        assert table in TABLES
+        self.cache[table, owner, key] = None
+        self.writes[table, owner, key] = None
+
     def commit(self):
         # One write RPC per transaction; reads after put use the local transaction view.
         # This also avoids premature read-after-write flushes in YDB.
         declarations, statements, parameters = [], [], {}
         for index, ((table, owner, key), payload) in enumerate(self.writes.items()):
-            values = {f'owner_{index}': owner, f'key_{index}': key, f'payload_{index}': payload}
+            values = {f'owner_{index}': owner, f'key_{index}': key}
+            if payload is not None:
+                values[f'payload_{index}'] = payload
             declarations.extend(f'DECLARE ${name} AS Utf8;' for name in values)
             parameters.update(self._parameters(**values))
-            statements.append(
-                f'UPSERT INTO `{self.prefix}{table}` (owner_id,record_id,payload) '
-                f'VALUES ($owner_{index},$key_{index},$payload_{index});'
-            )
+            if payload is None:
+                statements.append(
+                    f'DELETE FROM `{self.prefix}{table}` WHERE owner_id=$owner_{index} AND record_id=$key_{index};'
+                )
+            else:
+                statements.append(
+                    f'UPSERT INTO `{self.prefix}{table}` (owner_id,record_id,payload) '
+                    f'VALUES ($owner_{index},$key_{index},$payload_{index});'
+                )
         query = ' '.join(declarations + statements) or 'SELECT 1;'
         with self.tx.execute(
             query, parameters, commit_tx=True, settings=self.ydb.BaseRequestSettings().with_timeout(remaining())

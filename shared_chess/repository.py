@@ -5,7 +5,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-TABLES = ('players', 'games', 'commands', 'replies', 'device_sessions', 'pairings')
+TABLES = ('players', 'games', 'commands', 'replies', 'device_sessions', 'pairings', 'request_guards')
 
 
 def encode(value):
@@ -50,3 +50,7 @@ class SQLiteTransaction:
             'ON CONFLICT(owner_id, record_id) DO UPDATE SET payload=excluded.payload',
             (owner, key, encode(value)),
         )
+
+    def delete(self, table, owner, key):
+        assert table in TABLES
+        self.db.execute(f'DELETE FROM {table} WHERE owner_id=? AND record_id=?', (owner, key))
