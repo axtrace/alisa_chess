@@ -1,6 +1,7 @@
 """Подготовка схемы до поставки, уплотнение старого журнала после обновления обеих функций."""
 
 import argparse
+import re
 import subprocess
 import sys
 import time
@@ -10,20 +11,30 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def prepare(compact=False, prune_auth=False):
+TEST_DATABASE = '/ru-central1/b1gtsmd34503k985ndgb/etnkf4jq5020ksn7e0go'
+
+
+def prepare(compact=False, prune_auth=False, production_database=None):
     import ydb
 
     from shared_chess.maintenance import compact_owner, prune_auth_record
     from shared_chess.ydb_repository import YdbRepository
 
+    if production_database is not None and (
+        not re.fullmatch(r'/ru-central1/b1gtsmd34503k985ndgb/[a-z0-9]{20}', production_database)
+        or production_database == TEST_DATABASE
+        or compact
+        or prune_auth
+    ):
+        raise ValueError('Production preparation requires a separate database and permits schema creation only')
     token = subprocess.run(
         ['yc', 'iam', 'create-token'], capture_output=True, text=True, check=True, timeout=30
     ).stdout.strip()
     credentials = ydb.AccessTokenCredentials(token)
     endpoint = 'grpcs://ydb.serverless.yandexcloud.net:2135'
-    database = '/ru-central1/b1gtsmd34503k985ndgb/etnkf4jq5020ksn7e0go'
+    database = production_database or TEST_DATABASE
     driver = ydb.Driver(endpoint=endpoint, database=database, credentials=credentials)
-    repo = YdbRepository(endpoint, database, 'test_chess_', driver=driver)
+    repo = YdbRepository(endpoint, database, 'prod_chess_' if production_database else 'test_chess_', driver=driver)
     try:
         repo.create_schema()
         if prune_auth:
@@ -64,8 +75,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compact', action='store_true')
     parser.add_argument('--prune-auth', action='store_true', help='Удалить истёкшие коды, лимитеры и сессии')
-    parser.add_argument('--apply', action='store_true', help='Явно разрешить изменение тестовой схемы/журнала')
+    parser.add_argument('--production-database', help='Путь отдельной продовой YDB для создания схемы')
+    parser.add_argument('--apply', action='store_true', help='Явно разрешить изменение схемы/журнала')
     args = parser.parse_args()
     if not args.apply:
-        parser.error('Для записи в тестовую YDB требуется --apply')
-    prepare(args.compact, args.prune_auth)
+        parser.error('Для записи в YDB требуется --apply')
+    prepare(args.compact, args.prune_auth, args.production_database)

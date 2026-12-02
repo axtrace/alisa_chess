@@ -11,9 +11,11 @@ from pathlib import Path
 TARGETS = {
     'testing': ('d4e8q2rnrsp61kcn3n2c', 'shared_alice_serverless.handler', 2, '5s', 'shared-pilot'),
     'api-testing': ('d4ejp5195b9ehust1eed', 'app_serverless.handler', 1, '30s', 'api-testing'),
+    'production-ydb': ('d4enqm5nkmh02evh4rv8', 'shared_alice_serverless.handler', 8, '5s', None),
     'production': ('d4enqm5nkmh02evh4rv8', 'alice_serverless.handler', 8, '5s', None),
 }
 FOLDER = 'b1gft06jh7u3p9509dqb'
+DIALOGS_INVOKER = 'aje6r5oub07391a4qt99'
 RUNTIME_SA = 'aje3s4fcje2i3312p0tq'
 YDB = {
     'CHESS_STORAGE': 'ydb',
@@ -32,6 +34,33 @@ def yc(*args):
 def expected_environment(target, current):
     if target == 'production':
         return {'DEBUG': 'True', 'COUNT': '1'}
+    if target == 'production-ydb':
+        database = os.environ.get('PROD_DATABASE', '')
+        sa = os.environ.get('PROD_RUNTIME_SA', '')
+        if database == YDB['YDB_DATABASE'] or not re.fullmatch(
+            r'/ru-central1/b1gtsmd34503k985ndgb/[a-z0-9]{20}', database
+        ):
+            raise ValueError('Set a dedicated production database in the chess cloud')
+        if not re.fullmatch(r'[a-z0-9]{20}', sa) or sa in {RUNTIME_SA, DIALOGS_INVOKER, os.environ.get('DEPLOYER_ID')}:
+            raise ValueError('Set a dedicated production runtime service account')
+        percent = os.environ.get('ROLLOUT_PERCENT', '')
+        if percent not in ('1', '5', '25', '100'):
+            raise ValueError('Invalid production rollout percentage')
+        return {
+            'DEBUG': 'False',
+            'COUNT': '1',
+            'LOG_LEVEL': 'WARNING',
+            'CHESS_STORAGE': 'ydb',
+            'YDB_ENDPOINT': YDB['YDB_ENDPOINT'],
+            'YDB_DATABASE': database,
+            'YDB_TABLE_PREFIX': 'prod_chess_',
+            'YDB_METADATA_CREDENTIALS': '1',
+            'SHARED_GAMES_ENABLED': 'true',
+            'SHARED_ALICE_AUTH': 'dialogs_iam',
+            'SHARED_DIALOGS_FUNCTION_ID': TARGETS[target][0],
+            'SHARED_DIALOGS_SKILL_ID': '2310188c-c404-4342-8bbe-d397f25d9de2',
+            'VOICE_YDB_PERCENT': percent,
+        }
     if target == 'api-testing':
         return YDB
     # Enrollment is managed on the private pilot. Never print or widen the allowlist.
@@ -77,6 +106,8 @@ def publish():
     current = active('$latest')
     sa = RUNTIME_SA if target != 'production' else None
     environment = expected_environment(target, current.get('environment', {}))
+    if target == 'production-ydb':
+        sa = os.environ['PROD_RUNTIME_SA']
     expected = {
         'function_id': fid,
         'entrypoint': entry,
@@ -90,12 +121,41 @@ def publish():
         'status': 'ACTIVE',
     }
 
-    def verify(version):
-        mismatches = [name for name, value in expected.items() if version.get(name) != value]
+    def verify(version, config=expected):
+        mismatches = [name for name, value in config.items() if version.get(name) != value]
         if mismatches or (tag and tag not in version.get('tags', [])):
             raise RuntimeError(f'Unexpected {target} version configuration: {mismatches} (also check tags)')
 
-    verify(current)
+    if target == 'production-ydb':
+        # A retry after successful publication can verify the exact same immutable version.
+        if current.get('description') != desc and current['id'] != os.environ.get('EXPECTED_ACTIVE_VERSION'):
+            raise RuntimeError('Active production version changed; review it before dispatch')
+        bindings = yc('serverless', 'function', 'list-access-bindings', '--id', fid)
+        if [(b['role_id'], b['subject']) for b in bindings] != [
+            ('functions.functionInvoker', {'id': DIALOGS_INVOKER, 'type': 'serviceAccount'})
+        ]:
+            raise RuntimeError('Unexpected production function IAM bindings')
+        stages = ['1', '5', '25', '100']
+        new = environment['VOICE_YDB_PERCENT']
+        if current['entrypoint'] == TARGETS['production'][1]:
+            verify(
+                current,
+                {
+                    **expected,
+                    'entrypoint': TARGETS['production'][1],
+                    'service_account_id': None,
+                    'environment': expected_environment('production', {}),
+                },
+            )
+            if new != stages[0]:
+                raise ValueError('Start production rollout at 1 percent')
+        else:
+            old = current.get('environment', {}).get('VOICE_YDB_PERCENT')
+            if old not in stages or stages.index(new) - stages.index(old) not in (0, 1):
+                raise ValueError('Keep the current cohort or advance one stage')
+            verify(current, {**expected, 'environment': {**environment, 'VOICE_YDB_PERCENT': old}})
+    else:
+        verify(current)
     if current.get('description') != desc:
         acl = ['--grant-full-control', f'id="{os.environ["DEPLOYER_ID"]}"']
         if sa:

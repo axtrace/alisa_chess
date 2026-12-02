@@ -56,14 +56,26 @@ def pipeline(monkeypatch, tmp_path):
             if args[:4] == ('serverless', 'function', 'version', 'get-by-tag'):
                 assert args[5] == fid and args[7] in state['tags']
                 return dict(state)
+            if args[:3] == ('serverless', 'function', 'list-access-bindings'):
+                return [
+                    {
+                        'role_id': 'functions.functionInvoker',
+                        'subject': {'id': release.DIALOGS_INVOKER, 'type': 'serviceAccount'},
+                    }
+                ]
             if args[:3] == ('storage', 's3api', 'put-object'):
-                assert f'github-actions/{target}/' in args[args.index('--key') + 1]
+                assert f'github-actions/{release.os.environ["TARGET"]}/' in args[args.index('--key') + 1]
                 return {}
             assert args[:4] == ('serverless', 'function', 'version', 'create')
             assert args[args.index('--function-id') + 1] == fid
-            assert args[args.index('--entrypoint') + 1] == entry
-            assert ('--service-account-id' in args) == bool(tag)
+            published_entry = args[args.index('--entrypoint') + 1]
+            assert published_entry == release.TARGETS[release.os.environ['TARGET']][1]
+            assert ('--service-account-id' in args) == (bool(tag) or release.os.environ['TARGET'] == 'production-ydb')
             assert ('--tags' in args) == bool(tag)
+            state['environment'] = dict(item.split('=', 1) for item in args[args.index('--environment') + 1].split(','))
+            state['entrypoint'] = published_entry
+            if '--service-account-id' in args:
+                state['service_account_id'] = args[args.index('--service-account-id') + 1]
             state.update(id='after', description=args[args.index('--description') + 1])
             return {}
 
@@ -105,3 +117,70 @@ def test_publish_does_not_enroll_anonymous_applications():
     assert 'SHARED_DIALOGS_ALLOWED_APPLICATION_OWNER' not in environment
     with pytest.raises(ValueError, match='anonymous application'):
         release.expected_environment('testing', {**environment, 'SHARED_DIALOGS_ALLOWED_APPLICATION_OWNER': '*all*'})
+
+
+@pytest.fixture
+def prod_rollout(pipeline, monkeypatch):
+    calls, state = pipeline('production')
+    for key, value in {
+        'PROD_DATABASE': '/ru-central1/b1gtsmd34503k985ndgb/' + 'p' * 20,
+        'PROD_RUNTIME_SA': 's' * 20,
+        'EXPECTED_ACTIVE_VERSION': state['id'],
+        'TARGET': 'production-ydb',
+        'ROLLOUT_PERCENT': '1',
+    }.items():
+        monkeypatch.setenv(key, value)
+    return calls, state
+
+
+def test_production_promotes_same_function_in_stages(prod_rollout, monkeypatch):
+    calls, state = prod_rollout
+    release.publish()
+    release.publish()
+    assert sum('create' in c for c in calls) == 1
+    assert state['function_id'] == release.TARGETS['production'][0]
+    assert state['entrypoint'] == 'shared_alice_serverless.handler'
+    assert state['environment']['YDB_TABLE_PREFIX'] == 'prod_chess_'
+    assert state['environment']['VOICE_YDB_PERCENT'] == '1'
+    assert state['environment']['SHARED_DIALOGS_FUNCTION_ID'] == state['function_id']
+    monkeypatch.setenv('EXPECTED_ACTIVE_VERSION', state['id'])
+    monkeypatch.setenv('GITHUB_RUN_ID', '21')
+    monkeypatch.setenv('ROLLOUT_PERCENT', '5')
+    release.publish()
+    assert state['environment']['VOICE_YDB_PERCENT'] == '5'
+    monkeypatch.setenv('ROLLOUT_PERCENT', '1')
+    with pytest.raises(ValueError, match='cohort'):
+        release.publish()
+    monkeypatch.setenv('TARGET', 'production')
+    with pytest.raises(RuntimeError, match='configuration'):
+        release.publish()
+
+
+@pytest.mark.parametrize(
+    'key,value',
+    [
+        ('EXPECTED_ACTIVE_VERSION', 'stale'),
+        ('PROD_DATABASE', release.YDB['YDB_DATABASE']),
+        ('PROD_RUNTIME_SA', release.RUNTIME_SA),
+        ('ROLLOUT_PERCENT', '100'),
+    ],
+)
+def test_invalid_production_transition_stops_before_upload(prod_rollout, monkeypatch, key, value):
+    calls, _ = prod_rollout
+    monkeypatch.setenv(key, value)
+    with pytest.raises((ValueError, RuntimeError)):
+        release.publish()
+    assert not any('put-object' in c or 'create' in c for c in calls)
+
+
+def test_production_refuses_public_function(prod_rollout, monkeypatch):
+    original = release.yc
+
+    def public(*args):
+        if 'list-access-bindings' in args:
+            return [{'role_id': 'functions.functionInvoker', 'subject': {'type': 'system', 'id': 'allUsers'}}]
+        return original(*args)
+
+    monkeypatch.setattr(release, 'yc', public)
+    with pytest.raises(RuntimeError, match='IAM'):
+        release.publish()

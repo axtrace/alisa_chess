@@ -1,4 +1,4 @@
-"""Опциональная точка входа тестового навыка с fail-closed авторизацией общего режима."""
+"""Опциональная точка входа голосового навыка с fail-closed авторизацией общего режима."""
 
 import os
 
@@ -13,7 +13,7 @@ setup_logging()
 def handler(event, context):
     from shared_chess.deadline import budget
 
-    with budget(2.5), measure_skill_request('pilot'):
+    with budget(2.5), measure_skill_request('voice-ydb' if 'VOICE_YDB_PERCENT' in os.environ else 'pilot'):
         return _handle(event, context)
 
 
@@ -52,7 +52,8 @@ def _handle(event, context):
             from shared_chess.dialogs_identity import dialogs_owner
 
             owner = dialogs_owner(event, context)
-            if owner and request.get('command', '').strip().lower() == 'код тестера':
+            percent = os.environ.get('VOICE_YDB_PERCENT')
+            if percent is None and owner and request.get('command', '').strip().lower() == 'код тестера':
                 response, state = inline_state(session.get('message_id'), 'Код тестера: ' + owner)
                 return {
                     'version': '1.0',
@@ -64,7 +65,14 @@ def _handle(event, context):
             setting = (
                 'SHARED_DIALOGS_ALLOWED_OWNER' if has_account(session) else 'SHARED_DIALOGS_ALLOWED_APPLICATION_OWNER'
             )
-            if not owner or owner != os.environ.get(setting):
+            if percent is None:
+                enrolled = owner and owner == os.environ.get(setting)
+            else:
+                # dialogs_owner already authenticates the transport and hashes the scoped identity.
+                if percent not in {'1', '5', '25', '100'}:
+                    raise ValueError('Invalid production rollout percentage')
+                enrolled = owner and int(owner.split(':')[1][:8], 16) % 100 < int(percent)
+            if not enrolled:
                 if user.get('game_ref'):
                     raise ValueError('Shared player is not enabled')
                 from alice_serverless import handler as legacy
@@ -83,7 +91,7 @@ def _handle(event, context):
         _, service, auth = services()
         if mode == 'linked_token':
             owner = auth.authenticate(access_token, 'skill')['owner']
-        return SharedAlice(service, auth).handle(event, owner)
+        return SharedAlice(service, auth, pairing_enabled='VOICE_YDB_PERCENT' not in os.environ).handle(event, owner)
     except Exception as error:
         emit_counter('skill.shared.error', tags={'kind': type(error).__name__})
         response, state = inline_state(

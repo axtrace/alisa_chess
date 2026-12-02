@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-22.04
     strategy:
       matrix:
-        target: ${{ fromJSON(inputs.target && format('["{0}"]', inputs.target) || '["testing","api-testing","production"]') }}
+        target: ${{ fromJSON(inputs.target && format('["{0}"]', inputs.target) || '["testing","api-testing","production","production-ydb"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

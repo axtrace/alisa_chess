@@ -14,8 +14,9 @@ from shared_chess.service import ServiceError
 
 
 class SharedAlice:
-    def __init__(self, service, auth):
+    def __init__(self, service, auth, *, pairing_enabled=True):
         self.service, self.auth = service, auth
+        self.pairing_enabled = pairing_enabled
 
     def handle(self, event, owner):
         request_hash = hashlib.sha256(encode(event.get('request', {})).encode()).hexdigest()[:32]
@@ -73,13 +74,13 @@ class SharedAlice:
                 response, state = inline_state(message_id, result['message'])
                 return self._envelope(session, response, user, state)
             code = re.search(r'(?:подключить экран|подключи экран).*?(\d{6})', text)
-            if code:
+            if self.pairing_enabled and code:
                 response, state = inline_state(
                     message_id, 'Подключить экран с этим кодом к вашей партии? Скажите «да» или «нет».'
                 )
                 state['pairing_code'] = code[1]
                 return self._envelope(session, response, user, state)
-            if saved.get('pairing_code'):
+            if self.pairing_enabled and saved.get('pairing_code'):
                 if text in ('да', 'подтверждаю'):
                     self.auth.confirm_pairing(owner, saved['pairing_code'])
                     message = 'Экран подключён к вашей партии.'

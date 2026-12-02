@@ -44,6 +44,9 @@ allowlist; account enrollment never enables anonymous applications. Without enro
 anonymous players use the legacy handler and application state. IAM transport checks also
 apply to application IDs; public device requests cannot authenticate with JSON IDs.
 See [anonymous games](docs/anonymous-games.md).
+The optional production voice release uses the same scoped identities with deterministic,
+monotonically increasing rollout cohorts. It uses dedicated production storage, keeps
+Stockfish 14.1 and excludes device pairing. See [production rollout](docs/ydb-production-rollout.md).
 Shared requests use a 2.5-second internal budget with a reserve for returning the reply.
 The engine uses the remaining budget and reserves 450 ms for commit. New schema
 (`request_guards`) must exist before deployment; an administrator prepares it explicitly with scripts/manage_shared_storage.py --apply.
