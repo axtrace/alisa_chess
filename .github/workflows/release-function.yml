@@ -6,6 +6,10 @@ on:
       target:
         type: string
         required: true
+      percent:
+        type: string
+      current_version:
+        type: string
     secrets:
       yc_key:
         required: true
@@ -32,7 +36,7 @@ jobs:
        (github.event_name == 'push' && inputs.target == 'testing'))
     runs-on: ubuntu-22.04
     concurrency:
-      group: cloud-function-${{ inputs.target }}
+      group: cloud-function-${{ inputs.target == 'production-ydb' && 'production' || inputs.target }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -59,6 +63,10 @@ jobs:
       - name: Publish ZIP and verify active version
         env:
           TARGET: ${{ inputs.target }}
+          ROLLOUT_PERCENT: ${{ inputs.percent }}
+          EXPECTED_ACTIVE_VERSION: ${{ inputs.current_version }}
+          PROD_DATABASE: ${{ vars.CHESS_PROD_DATABASE }}
+          PROD_RUNTIME_SA: ${{ vars.CHESS_PROD_RUNTIME_SA }}
           YC_KEY: ${{ secrets.yc_key }}
           DEPLOY_FOLDER: ${{ secrets.folder }}
           DEPLOY_BUCKET: ${{ secrets.bucket }}

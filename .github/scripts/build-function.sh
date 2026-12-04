@@ -9,7 +9,7 @@ case "$target" in
     url=https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-linux-x86-64-universal.tar.gz
     sha=9defc0d4e55d49c65a6d042f3e571a39fcea499ade6dbe741b53b8c65e03611f
     ;;
-  production)
+  production|production-ydb)
     url=https://mirror.yandex.ru/ubuntu/pool/universe/s/stockfish/stockfish_14.1-1_amd64.deb
     sha=d232c613e94320740ee9e046a252a583a498818d7431a47ec65712258786adef
     ;;
@@ -17,12 +17,13 @@ case "$target" in
 esac
 curl --fail --silent --show-error --location --retry 3 "$url" -o "$work/engine"
 echo "$sha  $work/engine" | sha256sum --check
-if [[ "$target" == production ]]; then
+if [[ "$target" == production || "$target" == production-ydb ]]; then
   dpkg-deb -x "$work/engine" "$work/deb"
   cp "$work/deb/usr/games/stockfish" "$work/stockfish"
   cp "$work/deb/usr/share/doc/stockfish/copyright" "$work/copyright"
   engine="$work/stockfish"
   entrypoint=alice_serverless
+  if [[ "$target" == production-ydb ]]; then entrypoint=shared_alice_serverless; fi
 else
   tar -xzf "$work/engine" -C "$work" stockfish/stockfish-linux-x86-64-universal stockfish/Copying.txt
   engine="$work/stockfish/stockfish-linux-x86-64-universal"

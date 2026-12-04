@@ -255,3 +255,42 @@ def test_legacy_user_id_does_not_identify_an_account_or_application(native):
     event['session'].pop('user')
     event['session']['user_id'] = 'test-account'
     assert dialogs_owner(event, context) is None
+
+
+@pytest.mark.parametrize('anonymous', [False, True])
+def test_production_cohorts_are_stable_across_sessions_and_import_once(native, monkeypatch, anonymous):
+    event, context, _, service, _ = native
+    if anonymous:
+        event['session'].pop('user')
+        event['session']['application'] = {'application_id': 'sample'}
+    scope = 'application' if anonymous else 'user'
+    id_key = 'application_id' if anonymous else 'user_id'
+    # Select a real scoped identity inside 5% but outside the first 1%.
+    for i in range(5000):
+        event['session'][scope][id_key] = str(i)
+        owner = dialogs_owner(event, context)
+        if int(owner.split(':')[1][:8], 16) % 100 == 3:
+            break
+    else:
+        pytest.fail('No fixture owner in the selected cohort')
+    from test_voice_dialog_parity import old_game
+
+    event['state'][scope] = old_game()
+    event['request']['command'] = 'покажи доску'
+    monkeypatch.setenv('VOICE_YDB_PERCENT', '1')
+    legacy = shared_alice_serverless.handler(event, context)
+    field = 'application_state' if anonymous else 'user_state_update'
+    assert 'game_ref' not in legacy[field]
+    assert service.current(owner)['game_id'] is None
+    monkeypatch.setenv('VOICE_YDB_PERCENT', '5')
+    first = shared_alice_serverless.handler(event, context)
+    assert first[field]['game_ref']['game_id']
+    assert service.current(owner)['fen'] == event['state'][scope]['game_state']['board_state']
+    replay = shared_alice_serverless.handler(event, context)
+    assert replay['response'] == first['response']
+    assert replay[field]['game_ref'] == first[field]['game_ref']
+    event['state'][scope] = first[field]
+    event['session']['session_id'] = 'next-session'
+    monkeypatch.setenv('VOICE_YDB_PERCENT', '100')
+    resumed = shared_alice_serverless.handler(event, context)
+    assert resumed[field]['game_ref']['game_id'] == first[field]['game_ref']['game_id']

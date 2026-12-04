@@ -1,6 +1,21 @@
 name: Deploy production skill
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      storage:
+        description: Режим хранения голосового навыка
+        type: choice
+        options: [production, production-ydb]
+        default: production
+      percent:
+        description: Доля игроков в режиме YDB, включая анонимные установки
+        type: choice
+        options: ['1', '5', '25', '100']
+        default: '1'
+      current_version:
+        description: ID текущей активной версии продовой функции (для перехода на YDB)
+        type: string
 
 permissions:
   contents: read
@@ -10,7 +25,9 @@ jobs:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     uses: ./.github/workflows/release-function.yml
     with:
-      target: production
+      target: ${{ inputs.storage }}
+      percent: ${{ inputs.percent }}
+      current_version: ${{ inputs.current_version }}
     secrets:
       yc_key: ${{ secrets.YC_SA_JSON_CREDENTIALS_2 }}
       folder: ${{ secrets.FOLDER_ID_2 }}

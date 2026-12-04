@@ -31,7 +31,7 @@ SKILL = (
 def build(engine, destination, include_skill=False, *, target=None):
     if target is None:
         target = 'testing' if include_skill else 'api-testing'
-    if target not in ('testing', 'production', 'api-testing'):
+    if target not in ('testing', 'production', 'production-ydb', 'api-testing'):
         raise ValueError('Unknown function target')
     root = Path(__file__).resolve().parents[1]
     raw = engine.read_bytes()
@@ -42,20 +42,20 @@ def build(engine, destination, include_skill=False, *, target=None):
         raise ValueError('Бинарник требует GLIBC новее 2.35')
     files = [root / name for name in COMMON]
     if target != 'production':
-        files.append(root / 'app_serverless.py')
+        if target != 'production-ydb':
+            files.append(root / 'app_serverless.py')
         files.extend((root / 'shared_chess').glob('*.py'))
     # Общий сервис использует штатный диалог и при авторизованном вызове /v1/skill.
     files.extend(root / name for name in SKILL)
     for directory in ('handlers', 'request_validators'):
         files.extend((root / directory).glob('*.py'))
-    if target == 'testing':
+    if target in ('testing', 'production-ydb'):
         files.append(root / 'shared_alice_serverless.py')
-    if target == 'production':
-        requirements = 'requirements.txt'
+    requirements = 'requirements.txt' if target == 'production' else 'requirements-app.txt'
+    if target in ('production', 'production-ydb'):
         license_file = engine.parent / 'copyright'
         source = 'Stockfish 14.1-1 (Ubuntu). https://launchpad.net/ubuntu/+source/stockfish/14.1-1\n'
     else:
-        requirements = 'requirements-app.txt'
         license_file = engine.parent / 'Copying.txt'
         if not license_file.exists():
             license_file = engine.parent / 'COPYING'
@@ -84,7 +84,9 @@ if __name__ == '__main__':
     parser.add_argument('--stockfish', required=True, type=Path)
     parser.add_argument('--output', type=Path, default=Path('prototype-data/cloud/app-testing.zip'))
     group = parser.add_mutually_exclusive_group()
-    group.add_argument('--target', choices=('testing', 'production', 'api-testing'), default='api-testing')
+    group.add_argument(
+        '--target', choices=('testing', 'production', 'production-ydb', 'api-testing'), default='api-testing'
+    )
     group.add_argument(
         '--include-skill', dest='target', action='store_const', const='testing', help='Alias for --target testing'
     )
