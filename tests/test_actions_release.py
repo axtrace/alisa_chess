@@ -231,3 +231,28 @@ def test_closed_draft_bootstrap_uses_production_bundle_and_private_identity(pipe
     release.publish()
     release.publish()
     assert sum('put-object' in call for call in calls) == 1
+
+
+def test_personal_pilot_cannot_replace_owner_or_skip_a_stage(prod_rollout, monkeypatch):
+    _, state = prod_rollout
+    owner = 'dialogs:' + 'e' * 64
+    monkeypatch.setenv('ROLLOUT_PERCENT', 'owner')
+    for invalid in ('', 'dialogs-application:' + 'a' * 64, '*'):
+        monkeypatch.setenv('PERSONAL_OWNER', invalid)
+        with pytest.raises(ValueError, match='fixed account'):
+            release.publish()
+    monkeypatch.setenv('PERSONAL_OWNER', owner)
+    release.publish()
+    assert state['environment']['VOICE_YDB_OWNER'] == owner
+    assert state['environment']['VOICE_YDB_PERCENT'] == 'owner'
+    monkeypatch.setenv('EXPECTED_ACTIVE_VERSION', state['id'])
+    monkeypatch.setenv('GITHUB_RUN_ID', '21')
+    monkeypatch.setenv('PERSONAL_OWNER', 'dialogs:' + 'f' * 64)
+    with pytest.raises(ValueError, match='fixed account'):
+        release.publish()
+    monkeypatch.setenv('ROLLOUT_PERCENT', '5')
+    with pytest.raises(ValueError, match='stage'):
+        release.publish()
+    monkeypatch.setenv('ROLLOUT_PERCENT', '1')
+    release.publish()
+    assert state['environment']['VOICE_YDB_OWNER'] == owner
