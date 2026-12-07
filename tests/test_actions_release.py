@@ -184,3 +184,50 @@ def test_production_refuses_public_function(prod_rollout, monkeypatch):
     monkeypatch.setattr(release, 'yc', public)
     with pytest.raises(RuntimeError, match='IAM'):
         release.publish()
+
+
+def test_closed_draft_bootstrap_uses_production_bundle_and_private_identity(pipeline, monkeypatch):
+    calls, test_state = pipeline('testing')
+    pilot_owner = test_state['environment']['SHARED_DIALOGS_ALLOWED_OWNER']
+    fid = release.TARGETS['closed-ydb'][0]
+    sa = 's' * 20
+    monkeypatch.setenv('TARGET', 'closed-ydb')
+    monkeypatch.setenv('PROD_DATABASE', '/ru-central1/b1gtsmd34503k985ndgb/' + 'p' * 20)
+    monkeypatch.setenv('PROD_RUNTIME_SA', sa)
+    active = {}
+    original = release.yc
+
+    def fake(*args):
+        if 'list' in args:
+            assert fid in args
+            return [active] if active else []
+        if 'get-by-tag' in args:
+            if args[-1] == 'shared-pilot':
+                assert test_state['function_id'] in args
+                return test_state
+            assert fid in args
+            return active
+        if 'create' in args:
+            assert fid in args and sa in args
+            env = dict(x.split('=', 1) for x in args[args.index('--environment') + 1].split(','))
+            assert env['SHARED_DIALOGS_ALLOWED_OWNER'] == pilot_owner
+            assert env['SHARED_DIALOGS_SKILL_ID'] == test_state['environment']['SHARED_DIALOGS_SKILL_ID']
+            assert env['SHARED_DIALOGS_FUNCTION_ID'] == fid
+            assert env['VOICE_CLOSED_PILOT'] == '1' and 'VOICE_YDB_PERCENT' not in env
+            assert env['YDB_TABLE_PREFIX'] == 'prod_chess_'
+            active.update(
+                test_state,
+                function_id=fid,
+                environment=env,
+                resources={'memory': str(8 * 1024**3)},
+                service_account_id=sa,
+                description=args[args.index('--description') + 1],
+                tags=['$latest'],
+            )
+            return {}
+        return original(*args)
+
+    monkeypatch.setattr(release, 'yc', fake)
+    release.publish()
+    release.publish()
+    assert sum('put-object' in call for call in calls) == 1

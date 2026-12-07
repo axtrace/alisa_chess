@@ -25,7 +25,7 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
     with:
-      target: ${{ inputs.target }}
+      target: ${{ inputs.target == 'closed-ydb' && 'production-ydb' || inputs.target }}
 
   publish:
     needs: ci
@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: function-${{ inputs.target }}-${{ github.sha }}
+          name: function-${{ inputs.target == 'closed-ydb' && 'production-ydb' || inputs.target }}-${{ github.sha }}
           path: dist
       - name: Verify artifact and install pinned yc CLI
         run: |
