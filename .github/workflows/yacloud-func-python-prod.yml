@@ -9,10 +9,10 @@ on:
         options: [production, production-ydb]
         default: production
       percent:
-        description: Доля игроков в режиме YDB, включая анонимные установки
+        description: Допуск в YDB (owner — один авторизованный аккаунт)
         type: choice
-        options: ['1', '5', '25', '100']
-        default: '1'
+        options: ['owner', '1', '5', '25', '100']
+        default: owner
       current_version:
         description: ID текущей активной версии продовой функции (для перехода на YDB)
         type: string
@@ -29,6 +29,7 @@ jobs:
       percent: ${{ inputs.percent }}
       current_version: ${{ inputs.current_version }}
     secrets:
+      personal_owner: ${{ secrets.CHESS_PROD_PERSONAL_OWNER }}
       yc_key: ${{ secrets.YC_SA_JSON_CREDENTIALS_2 }}
       folder: ${{ secrets.FOLDER_ID_2 }}
       bucket: ${{ secrets.BUCKET_NAME_2 }}

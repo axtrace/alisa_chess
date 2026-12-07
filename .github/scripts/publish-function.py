@@ -67,7 +67,16 @@ def expected_environment(target, current):
             )
         else:
             percent = os.environ.get('ROLLOUT_PERCENT', '')
-            if percent not in ('1', '5', '25', '100'):
+            # Once enrolled, the pilot account stays enrolled through later percentage stages.
+            owner = current.get('VOICE_YDB_OWNER')
+            if percent == 'owner':
+                requested = os.environ.get('PERSONAL_OWNER', '')
+                if not re.fullmatch(r'dialogs:[0-9a-f]{64}', requested) or (owner and owner != requested):
+                    raise ValueError('Personal rollout requires one fixed account for this skill')
+                owner = requested
+            if owner:
+                environment['VOICE_YDB_OWNER'] = owner
+            if percent not in ('owner', '1', '5', '25', '100'):
                 raise ValueError('Invalid production rollout percentage')
             environment['VOICE_YDB_PERCENT'] = percent
         return environment
@@ -163,7 +172,7 @@ def publish():
         # A retry after successful publication can verify the exact same immutable version.
         if current.get('description') != desc and current['id'] != os.environ.get('EXPECTED_ACTIVE_VERSION'):
             raise RuntimeError('Active production version changed; review it before dispatch')
-        stages = ['1', '5', '25', '100']
+        stages = ['owner', '1', '5', '25', '100']
         new = environment['VOICE_YDB_PERCENT']
         if current['entrypoint'] == TARGETS['production'][1]:
             verify(
@@ -175,8 +184,8 @@ def publish():
                     'environment': expected_environment('production', {}),
                 },
             )
-            if new != stages[0]:
-                raise ValueError('Start production rollout at 1 percent')
+            if new not in ('owner', '1'):
+                raise ValueError('Start production rollout at 1 percent or with one account')
         else:
             old = current.get('environment', {}).get('VOICE_YDB_PERCENT')
             if old not in stages or stages.index(new) - stages.index(old) not in (0, 1):

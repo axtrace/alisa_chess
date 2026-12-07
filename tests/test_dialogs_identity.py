@@ -294,3 +294,29 @@ def test_production_cohorts_are_stable_across_sessions_and_import_once(native, m
     monkeypatch.setenv('VOICE_YDB_PERCENT', '100')
     resumed = shared_alice_serverless.handler(event, context)
     assert resumed[field]['game_ref']['game_id'] == first[field]['game_ref']['game_id']
+
+
+def test_personal_rollout_matches_only_the_authenticated_account(native, monkeypatch):
+    event, context, owner, service, _ = native
+    monkeypatch.setenv('VOICE_YDB_PERCENT', 'owner')
+    monkeypatch.setenv('VOICE_YDB_OWNER', owner)
+    event['session']['application'] = {'application_id': 'test-account'}
+    event['session']['user_id'] = 'test-account'
+    game = {
+        'board_state': 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+        'skill_state': 'WAITING_CONFIRM',
+        'user_color': 'BLACK',
+        'skill_level': 19,
+    }
+    event['state']['user']['game_state'] = game
+    selected = shared_alice_serverless.handler(event, context)
+    assert selected['user_state_update']['game_ref']['revision'] == 1
+    assert service.current(owner)['fen'] == game['board_state']
+    assert service.current(owner)['skill_level'] == 19
+    assert shared_alice_serverless.handler(event, context) == selected
+
+    monkeypatch.setattr('shared_chess.runtime.services', lambda: pytest.fail('Unexpected YDB access'))
+    monkeypatch.setattr('alice_serverless.handler', lambda *_: 'legacy')
+    for identity in ({'user_id': 'another-account'}, {}):
+        event['session']['user'] = identity
+        assert shared_alice_serverless.handler(event, context) == 'legacy'

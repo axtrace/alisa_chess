@@ -11,6 +11,8 @@ on:
       current_version:
         type: string
     secrets:
+      personal_owner:
+        required: false
       yc_key:
         required: true
       folder:
@@ -63,6 +65,7 @@ jobs:
       - name: Publish ZIP and verify active version
         env:
           TARGET: ${{ inputs.target }}
+          PERSONAL_OWNER: ${{ secrets.personal_owner }}
           ROLLOUT_PERCENT: ${{ inputs.percent }}
           EXPECTED_ACTIVE_VERSION: ${{ inputs.current_version }}
           PROD_DATABASE: ${{ vars.CHESS_PROD_DATABASE }}
