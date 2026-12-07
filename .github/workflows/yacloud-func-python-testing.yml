@@ -8,7 +8,7 @@ on:
       target:
         description: Тестовая функция
         type: choice
-        options: [testing, api-testing]
+        options: [testing, api-testing, closed-ydb]
         default: testing
         required: true
 

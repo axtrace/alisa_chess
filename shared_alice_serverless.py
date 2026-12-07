@@ -91,7 +91,11 @@ def _handle(event, context):
         _, service, auth = services()
         if mode == 'linked_token':
             owner = auth.authenticate(access_token, 'skill')['owner']
-        return SharedAlice(service, auth, pairing_enabled='VOICE_YDB_PERCENT' not in os.environ).handle(event, owner)
+        return SharedAlice(
+            service,
+            auth,
+            pairing_enabled='VOICE_YDB_PERCENT' not in os.environ and os.environ.get('VOICE_CLOSED_PILOT') != '1',
+        ).handle(event, owner)
     except Exception as error:
         emit_counter('skill.shared.error', tags={'kind': type(error).__name__})
         response, state = inline_state(
