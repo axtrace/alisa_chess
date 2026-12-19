@@ -258,18 +258,21 @@ def test_legacy_user_id_does_not_identify_an_account_or_application(native):
 
 
 @pytest.mark.parametrize('anonymous', [False, True])
-def test_production_cohorts_are_stable_across_sessions_and_import_once(native, monkeypatch, anonymous):
+@pytest.mark.parametrize(('previous', 'next_stage', 'bucket'), [('1', '5', 3), ('25', '35', 34)])
+def test_production_cohorts_are_stable_across_sessions_and_import_once(
+    native, monkeypatch, anonymous, previous, next_stage, bucket
+):
     event, context, _, service, _ = native
     if anonymous:
         event['session'].pop('user')
         event['session']['application'] = {'application_id': 'sample'}
     scope = 'application' if anonymous else 'user'
     id_key = 'application_id' if anonymous else 'user_id'
-    # Select a real scoped identity inside 5% but outside the first 1%.
+    # Select a scoped identity included for the first time in the next stage.
     for i in range(5000):
         event['session'][scope][id_key] = str(i)
         owner = dialogs_owner(event, context)
-        if int(owner.split(':')[1][:8], 16) % 100 == 3:
+        if int(owner.split(':')[1][:8], 16) % 100 == bucket:
             break
     else:
         pytest.fail('No fixture owner in the selected cohort')
@@ -277,12 +280,12 @@ def test_production_cohorts_are_stable_across_sessions_and_import_once(native, m
 
     event['state'][scope] = old_game()
     event['request']['command'] = 'покажи доску'
-    monkeypatch.setenv('VOICE_YDB_PERCENT', '1')
+    monkeypatch.setenv('VOICE_YDB_PERCENT', previous)
     legacy = shared_alice_serverless.handler(event, context)
     field = 'application_state' if anonymous else 'user_state_update'
     assert 'game_ref' not in legacy[field]
     assert service.current(owner)['game_id'] is None
-    monkeypatch.setenv('VOICE_YDB_PERCENT', '5')
+    monkeypatch.setenv('VOICE_YDB_PERCENT', next_stage)
     first = shared_alice_serverless.handler(event, context)
     assert first[field]['game_ref']['game_id']
     assert service.current(owner)['fen'] == event['state'][scope]['game_state']['board_state']

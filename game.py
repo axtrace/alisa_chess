@@ -2,7 +2,6 @@ import logging
 
 import chess
 import chess.engine
-import chess.pgn
 
 from metrics import measure_stockfish
 from skill_state import SkillState
@@ -134,8 +133,10 @@ class Game:
 
     def comp_move(self):
         self.engine.configure({'Skill Level': self.skill_level})
+        # Ограничиваем поиск, не меняя сохранённые настройки игрока.
+        search_time = min(self.time_level, 1.0)
         with measure_stockfish('play'):
-            result = self.engine.play(self.board, chess.engine.Limit(time=self.time_level))
+            result = self.engine.play(self.board, chess.engine.Limit(time=search_time))
         if result.move:
             san = self.board.san(result.move)
             self.board.push(result.move)

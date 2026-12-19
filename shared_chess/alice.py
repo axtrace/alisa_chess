@@ -58,21 +58,14 @@ class SharedAlice:
                 response = resolve_reply(self.service.repository, owner, context, previous)
                 return self._envelope(session, response, user, {**saved, 'last_message_id': message_id})
             operation_id = encode(['alice', context['skill_id'], context['session_id'], message_id])
-            entry = self.service.repository.atomic(lambda tx: tx.get('commands', owner, operation_id))
+            entry, voice = self.service.voice_input(owner, operation_id)
             if entry:
                 if entry.get('reply_context', {}).get('input_hash') != request_hash:
                     raise ServiceError('IDEMPOTENCY_KEY_REUSED', 'Номер сообщения уже использован для другого запроса.')
-                result = self.service.execute(owner, operation_id, entry['command'], entry.get('reply_context'))
-                if result['status'] == 'DONE':
-                    reply = result['alice_reply']
-                    return self._envelope(
-                        session,
-                        reply['response'],
-                        self._user_state(owner, user),
-                        {'last_message_id': message_id, 'previous_response': reply['reference']},
-                    )
-                response, state = inline_state(message_id, result['message'])
-                return self._envelope(session, response, user, state)
+                result = self.service.execute(
+                    owner, operation_id, entry['command'], entry.get('reply_context'), include_voice=True
+                )
+                return self._command_reply(session, user, result)
             code = re.search(r'(?:подключить экран|подключи экран).*?(\d{6})', text)
             if self.pairing_enabled and code:
                 response, state = inline_state(
@@ -88,12 +81,10 @@ class SharedAlice:
                     message = 'Подключение отменено.'
                 response, state = inline_state(message_id, message)
                 return self._envelope(session, response, user, state)
-            voice = self.service.voice_snapshot(owner)
             if not voice['game_state'] and user.get('game_ref', {}).get('game_id'):
                 raise ServiceError('RESTORE_FAILED', 'Общая партия недоступна. Попробуйте позже.', 503)
             if not voice['game_state'] and user.get('game_state'):
-                self.service.import_legacy(owner, user['game_state'])
-                voice = self.service.voice_snapshot(owner)
+                voice = self.service.import_legacy(owner, user['game_state'], include_voice=True)
             current = voice['snapshot']
             expected = user.get('game_ref')
             validator = IntentValidator(event)
@@ -135,29 +126,33 @@ class SharedAlice:
                 ):
                     raise ServiceError('STALE_REVISION', 'Позиция изменилась. Повторите действие.')
                 command['payload']['legacy_confirmation'] = confirmation['type']
-            result = self.service.execute(owner, operation_id, command, context)
-            if result['status'] != 'DONE':
-                response, state = inline_state(message_id, result['message'])
-                return self._envelope(session, response, user, state)
-            reply = result['alice_reply']
-            user = self._user_state(owner, user)
-            return self._envelope(
-                session,
-                reply['response'],
-                user,
-                {'last_message_id': message_id, 'previous_response': reply['reference']},
-            )
+            result = self.service.execute(owner, operation_id, command, context, include_voice=True)
+            return self._command_reply(session, user, result)
         except ServiceError as error:
             emit_counter('skill.shared.rejected', tags={'code': error.code})
             response, state = inline_state(message_id, error.message)
             return self._envelope(session, response, user, state)
         except Exception as error:
             emit_counter('skill.shared.error', tags={'kind': type(error).__name__})
-            response, state = inline_state(message_id, 'Хранилище временно недоступно. Позиция сохранена.')
+            # При потере подтверждения commit результат хода ещё неизвестен.
+            response, state = inline_state(
+                message_id, 'Хранилище временно недоступно. Чтобы проверить позицию, скажите «покажи доску».'
+            )
             return self._envelope(session, response, user, state)
 
-    def _user_state(self, owner, previous):
-        voice = self.service.voice_snapshot(owner)
+    def _command_reply(self, session, user, result):
+        if 'voice' in result:
+            user = self._user_state(result['voice'], user)
+        if result['status'] != 'DONE':
+            response, state = inline_state(session['message_id'], result['message'])
+        else:
+            reply = result['alice_reply']
+            response = reply['response']
+            state = {'last_message_id': session['message_id'], 'previous_response': reply['reference']}
+        return self._envelope(session, response, user, state)
+
+    @staticmethod
+    def _user_state(voice, previous):
         if not voice['game_state']:
             return previous
         current = voice['snapshot']

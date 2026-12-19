@@ -2,9 +2,7 @@
 
 import hashlib
 
-from game import Game
 from shared_chess.repository import encode
-from shared_chess.service import ServiceError
 
 
 def reply_key(context, reply_id):
@@ -12,6 +10,8 @@ def reply_key(context, reply_id):
 
 
 def response_text(result, state):
+    from game import Game
+
     text = result['message']
     if state:
         if result['code'] == 'OK':
@@ -47,6 +47,8 @@ def resolve_reply(repository, owner, context, previous):
     if previous.get('version') == 1 and previous.get('kind') == 'ydb_ref':
         row = repository.atomic(lambda tx: tx.get('replies', owner, reply_key(context, previous['reply_id'])))
         if not row:
+            from shared_chess.service import ServiceError
+
             raise ServiceError('REPLY_UNAVAILABLE', 'Предыдущая реплика недоступна.', 503)
         return row['response']
     return previous  # Legacy full response, unchanged.

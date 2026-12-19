@@ -74,24 +74,34 @@ class YdbTransaction:
     def _parameters(self, **values):
         return {f'${name}': self.ydb.TypedValue(value, self.ydb.PrimitiveType.Utf8) for name, value in values.items()}
 
-    def get(self, table, owner, key=''):
-        assert table in TABLES
-        identity = (table, owner, key)
-        if identity in self.cache:
-            value = self.cache[identity]
-            return json.loads(value) if value is not None else None
-        query = (
-            f'DECLARE $owner AS Utf8; DECLARE $key AS Utf8; '
-            f'SELECT payload FROM `{self.prefix}{table}` WHERE owner_id=$owner AND record_id=$key;'
-        )
+    def prefetch(self, owner, keys):
+        """Один запрос для независимых точечных чтений внутри текущей транзакции."""
+        missing = [(table, owner, key) for table, key in keys if (table, owner, key) not in self.cache]
+        if not missing:
+            return
+        declarations = ['DECLARE $owner AS Utf8;']
+        selects = []
+        params = {'owner': owner}
+        for i, (table, _, key) in enumerate(missing):
+            assert table in TABLES
+            declarations.append(f'DECLARE $key_{i} AS Utf8;')
+            params[f'key_{i}'] = key
+            selects.append(
+                f'SELECT {i} AS idx, payload FROM `{self.prefix}{table}` WHERE owner_id=$owner AND record_id=$key_{i}'
+            )
+        query = ' '.join(declarations) + ' ' + ' UNION ALL '.join(selects) + ';'
         with self.tx.execute(
-            query,
-            self._parameters(owner=owner, key=key),
-            settings=self.ydb.BaseRequestSettings().with_timeout(remaining()),
+            query, self._parameters(**params), settings=self.ydb.BaseRequestSettings().with_timeout(remaining())
         ) as stream:
-            rows = [row for result in stream for row in result.rows]
-        value = rows[0].payload if rows else None
-        self.cache[identity] = value
+            found = {row.idx: row.payload for result in stream for row in result.rows}
+        for i, identity in enumerate(missing):
+            self.cache[identity] = found.get(i)
+
+    def get(self, table, owner, key=''):
+        identity = (table, owner, key)
+        if identity not in self.cache:
+            self.prefetch(owner, [(table, key)])
+        value = self.cache[identity]
         return json.loads(value) if value is not None else None
 
     def put(self, table, owner, key, value):

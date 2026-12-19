@@ -38,6 +38,9 @@ class SQLiteTransaction:
     def __init__(self, db):
         self.db = db
 
+    def prefetch(self, owner, keys):
+        """Локальный SQLite читает по ключу без сетевых обращений."""
+
     def get(self, table, owner, key=''):
         assert table in TABLES
         row = self.db.execute(f'SELECT payload FROM {table} WHERE owner_id=? AND record_id=?', (owner, key)).fetchone()

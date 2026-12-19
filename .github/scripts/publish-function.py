@@ -7,6 +7,8 @@ import re
 import subprocess
 from pathlib import Path
 
+ROLLOUT_STAGES = ('owner', '1', '5', '25', '35', '100')
+
 # Function ID, entrypoint, memory (GiB), timeout and named tag.
 TARGETS = {
     'testing': ('d4e8q2rnrsp61kcn3n2c', 'shared_alice_serverless.handler', 2, '5s', 'shared-pilot'),
@@ -76,7 +78,7 @@ def expected_environment(target, current):
                 owner = requested
             if owner:
                 environment['VOICE_YDB_OWNER'] = owner
-            if percent not in ('owner', '1', '5', '25', '100'):
+            if percent not in ROLLOUT_STAGES:
                 raise ValueError('Invalid production rollout percentage')
             environment['VOICE_YDB_PERCENT'] = percent
         return environment
@@ -172,7 +174,7 @@ def publish():
         # A retry after successful publication can verify the exact same immutable version.
         if current.get('description') != desc and current['id'] != os.environ.get('EXPECTED_ACTIVE_VERSION'):
             raise RuntimeError('Active production version changed; review it before dispatch')
-        stages = ['owner', '1', '5', '25', '100']
+        stages = ROLLOUT_STAGES
         new = environment['VOICE_YDB_PERCENT']
         if current['entrypoint'] == TARGETS['production'][1]:
             verify(
