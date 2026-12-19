@@ -71,7 +71,7 @@ def _handle(event, context):
                 enrolled = has_account(session) and owner and owner == os.environ.get('VOICE_YDB_OWNER')
             else:
                 # dialogs_owner already authenticates the transport and hashes the scoped identity.
-                if percent not in {'1', '5', '25', '100'}:
+                if percent not in {'1', '5', '25', '35', '100'}:
                     raise ValueError('Invalid production rollout percentage')
                 enrolled = owner and (
                     owner == os.environ.get('VOICE_YDB_OWNER') or int(owner.split(':')[1][:8], 16) % 100 < int(percent)

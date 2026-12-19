@@ -118,18 +118,29 @@ class GameService:
         return None
 
     def voice_snapshot(self, owner):
+        return self.repository.atomic(lambda tx: self._voice_snapshot(tx, owner, self._snapshot(tx, owner)))
+
+    def _voice_snapshot(self, tx, owner, current):
+        player = tx.get('players', owner) or {}
+        record = tx.get('games', owner, current['game_id']) if current['game_id'] else None
+        snapshot = self._dialog(player, record)
+        if snapshot is None and current['game_id']:
+            snapshot = SharedGameState.model_validate(record['state']).legacy_snapshot()
+        return {
+            'snapshot': current,
+            'game_state': snapshot or {},
+            'dialog_revision': player.get('dialog_revision', 0),
+        }
+
+    def voice_input(self, owner, operation_id):
+        """Читаем команду и позицию из одного снимка до проверки ревизий."""
+
         def read(tx):
-            current = self._snapshot(tx, owner)
-            player = tx.get('players', owner) or {}
-            record = tx.get('games', owner, current['game_id']) if current['game_id'] else None
-            snapshot = self._dialog(player, record)
-            if snapshot is None and current['game_id']:
-                snapshot = SharedGameState.model_validate(record['state']).legacy_snapshot()
-            return {
-                'snapshot': current,
-                'game_state': snapshot or {},
-                'dialog_revision': player.get('dialog_revision', 0),
-            }
+            tx.prefetch(owner, [('commands', operation_id), ('players', '')])
+            entry = tx.get('commands', owner, operation_id)
+            if entry:
+                return entry, None
+            return None, self._voice_snapshot(tx, owner, self._snapshot(tx, owner))
 
         return self.repository.atomic(read)
 
@@ -149,26 +160,36 @@ class GameService:
             else {'status': 'RUNNING' if record else 'NOT_FOUND', 'code': 'IN_PROGRESS' if record else 'NOT_FOUND'}
         )
 
-    def execute(self, owner, operation_id, command, reply_context=None):
+    def execute(self, owner, operation_id, command, reply_context=None, *, include_voice=False, recovering=False):
         command = Command.model_validate(command).model_dump(mode='json')
         digest = hashlib.sha256(encode(command).encode()).hexdigest()
         # Generated outside retriable callbacks, so retries keep the same identity.
         new_game_id = str(uuid.uuid4())
+        keys = [('commands', operation_id), ('players', '')]
+        if command['game_id']:
+            keys.append(('games', command['game_id']))
+
+        def replay(tx, result):
+            if not include_voice:
+                return result
+            # Доставляем сохранённую реплику, но не откатываем состояние более новой партии.
+            return {**result, 'voice': self._voice_snapshot(tx, owner, self._snapshot(tx, owner))}
 
         def reserve(tx):
+            tx.prefetch(owner, [*keys, ('request_guards', operation_id)])
             now = self.clock()
             saved = tx.get('commands', owner, operation_id)
             if saved and saved['digest'] != digest:
                 raise ServiceError('IDEMPOTENCY_KEY_REUSED', 'Этот номер запроса уже использован для другой команды.')
             if saved and saved['status'] == 'DONE':
-                return {'result': saved['result']}
+                return {'result': replay(tx, saved['result'])}
             if not saved and tx.get('request_guards', owner, operation_id):
                 raise ServiceError(
                     'COMMAND_EXPIRED', 'Результат старой команды уже удалён. Команда не выполнена повторно.', 410
                 )
             player = tx.get('players', owner) or {'game_id': None, 'generation': 0}
             locked = player.get('operation')
-            if locked and player['lease_until'] > now:
+            if locked and (player['lease_until'] > now or (recovering and locked != operation_id)):
                 return {
                     'result': {
                         'status': 'RUNNING',
@@ -210,11 +231,21 @@ class GameService:
             abandoned = reserved['recover']
             if not abandoned:
                 raise ServiceError('RESTORE_FAILED', 'Не найдена запись незавершённой команды.', 503)
-            self.execute(owner, abandoned['operation_id'], abandoned['command'], abandoned.get('reply_context'))
+            recovered = self.execute(
+                owner,
+                abandoned['operation_id'],
+                abandoned['command'],
+                abandoned.get('reply_context'),
+                include_voice=include_voice,
+                recovering=True,
+            )
+            if recovered['status'] != 'DONE':
+                return recovered
             return {
                 'status': 'RUNNING',
                 'code': 'GAME_BUSY',
                 'message': 'Предыдущая команда восстановлена. Повторите запрос.',
+                **({'voice': recovered['voice']} if 'voice' in recovered else {}),
             }
         if 'result' in reserved:
             return reserved['result']
@@ -242,11 +273,12 @@ class GameService:
             code, state = 'ENGINE_ERROR', before_state
 
         def commit(tx):
+            tx.prefetch(owner, keys)
             now = self.clock()
             live = tx.get('commands', owner, operation_id)
             player = tx.get('players', owner)
             if live and live['status'] == 'DONE':
-                return live['result']
+                return replay(tx, live['result'])
             if (
                 not live
                 or not player
@@ -307,6 +339,10 @@ class GameService:
             tx.put('commands', owner, operation_id, live)
             remember(tx, owner, player, operation_id)
             tx.put('players', owner, '', player)
+            if include_voice:
+                # Не сохраняем вторую копию состояния в журнале. Возвращаем именно
+                # ту ревизию, к которой относится ответ, без чтения после commit.
+                return {**result, 'voice': self._voice_snapshot(tx, owner, result['snapshot'])}
             return result
 
         return self.repository.atomic(commit)
@@ -361,24 +397,28 @@ class GameService:
         state.refresh_result()
         return state
 
-    def import_legacy(self, owner, snapshot):
+    def import_legacy(self, owner, snapshot, *, include_voice=False):
         try:
-            result = self._import_legacy(owner, snapshot)
+            result = self._import_legacy(owner, snapshot, include_voice)
         except Exception as error:
             emit_counter('skill.import.error', tags={'kind': type(error).__name__})
             raise
         emit_counter('skill.import.success')
         return result
 
-    def _import_legacy(self, owner, snapshot):
+    def _import_legacy(self, owner, snapshot, include_voice):
         dialog = GameState.from_dict(snapshot).to_dict()
         state = SharedGameState.import_legacy(snapshot) if dialog['user_color'] else None
         game_id = str(uuid.uuid4())
 
+        def result(tx):
+            current = self._snapshot(tx, owner)
+            return self._voice_snapshot(tx, owner, current) if include_voice else current
+
         def migrate(tx):
             player = tx.get('players', owner)
             if player:
-                return self._snapshot(tx, owner)
+                return result(tx)
             if state:
                 tx.put('games', owner, game_id, {'state': state.model_dump(), 'revision': 1})
             tx.put(
@@ -395,6 +435,6 @@ class GameService:
                     'dialog_game_revision': 1 if state else None,
                 },
             )
-            return self._snapshot(tx, owner)
+            return result(tx)
 
         return self.repository.atomic(migrate)

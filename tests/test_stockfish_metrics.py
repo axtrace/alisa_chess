@@ -6,6 +6,13 @@ from logging_config import JsonFormatter, bind_request_context, clear_request_co
 from metrics import measure_skill_request
 
 
+def test_high_level_keeps_settings_but_caps_search(_stub_stockfish_engine):
+    with Game(skill_level=19, time_level=2.0) as game:
+        game.comp_move()
+        assert game.engine.play.call_args.args[1].time == 1.0
+        assert (game.skill_level, game.time_level) == (19, 2.0)
+
+
 def test_engine_timings_are_visible_at_warning_without_request_logs(caplog):
     root_level = logging.getLogger().level
     try:

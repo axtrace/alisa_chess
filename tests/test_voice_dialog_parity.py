@@ -109,6 +109,36 @@ def old_game():
     }
 
 
+def test_cancel_skill_level_preserves_position_and_can_be_repeated(repository):
+    from shared_chess.alice import SharedAlice
+
+    alice = SharedAlice(GameService(repository), DeviceAuth(repository))
+    owner = 'parity-' + str(uuid4())
+    answers = []
+    for handler in (alice_serverless.handler, alice.handle):
+        user, session = old_game(), {}
+        for i, (text, intents) in enumerate(
+            [
+                ('уровень сложности', {'SET_SKILL_LEVEL': {}}),
+                ('нет', {}),
+                ('повтори', {'YANDEX.REPEAT': {}}),
+            ]
+        ):
+            event = make_event(text, intents, message_id=i, new=False)
+            event['state'].update(user=user, session=session)
+            result = handler(event, owner)
+            user, session = result['user_state_update'], result['session_state']
+            if i == 0:
+                assert user['game_state']['skill_state'] == 'WAITING_SKILL_LEVEL'
+                continue
+            assert user['game_state']['skill_state'] == 'WAITING_MOVE'
+            assert user['game_state']['skill_level'] == 8
+            assert user['game_state']['board_state'] == old_game()['game_state']['board_state']
+            answers.append(result['response'])
+    assert 'оставляю прежний уровень' in answers[0]['text']
+    assert all(answer == answers[0] for answer in answers)
+
+
 def play(scenario, handler, context, account, engine, current=None, *, anonymous=False):
     user = {} if scenario == 'black' else old_game()
     session = {}

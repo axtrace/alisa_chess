@@ -272,6 +272,117 @@ def test_alice_zero_id_exact_repeat_and_reply_budget(core):
     assert len(encode(response['user_state_update']).encode()) <= 1024
 
 
+def test_voice_move_needs_no_read_after_commit(core, monkeypatch):
+    repo, service, auth, calls = core
+    start(service)
+    alice = SharedAlice(service, auth)
+    atomic = repo.atomic
+    transactions = []
+
+    def until_commit(operation):
+        if len(transactions) >= 3:
+            raise TimeoutError('no time left for another transaction')
+        transactions.append(operation)
+        return atomic(operation)
+
+    monkeypatch.setattr(repo, 'atomic', until_commit)
+    event = alice_event(0, 'e2e4')
+    reply = alice.handle(event, 'owner')
+    assert reply['user_state_update']['game_ref']['revision'] == 2
+    monkeypatch.setattr(repo, 'atomic', atomic)
+    assert reply['user_state_update']['game_state']['board_state'] == service.current('owner')['fen']
+    assert alice.handle(event, 'owner') == reply
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('first_turn', [True, False])
+def test_expired_voice_lease_recovers_on_next_request(core, monkeypatch, first_turn):
+    repo, service, auth, calls = core
+    alice = SharedAlice(service, auth)
+    if first_turn:
+        original = alice_event(0, '')
+    else:
+        start(service)
+        before = alice.handle(alice_event(0, 'покажи доску'), 'owner')
+        original = alice_event(1, 'e2e4', before['user_state_update'], before['session_state'])
+    atomic = repo.atomic
+
+    def lose_reservation(operation):
+        result = atomic(operation)
+        if isinstance(result, dict) and 'entry' in result:
+            raise TimeoutError('reservation persisted before worker stopped')
+        return result
+
+    monkeypatch.setattr(repo, 'atomic', lose_reservation)
+    failed = alice.handle(original, 'owner')
+    monkeypatch.setattr(repo, 'atomic', atomic)
+    assert 'недоступно' in failed['response']['text']
+    assert service.current('owner')['busy']
+    assert not calls
+    service.clock = lambda: 10**12
+    recovered = alice.handle(alice_event(2, 'помощь', failed['user_state_update'], failed['session_state']), 'owner')
+    assert 'восстановлена' in recovered['response']['text']
+    assert not service.current('owner')['busy']
+    if first_turn:
+        assert recovered['user_state_update']['game_state']['skill_state'] == 'WAITING_CONFIRM'
+    else:
+        assert recovered['user_state_update']['game_ref']['revision'] == 2
+    assert alice.handle(original, 'owner')['user_state_update'] == recovered['user_state_update']
+    assert len(calls) == (0 if first_turn else 1)
+
+
+def test_lost_voice_commit_can_refresh_position_without_second_move(core, monkeypatch):
+    repo, service, auth, calls = core
+    start(service)
+    alice = SharedAlice(service, auth)
+    original = alice.handle(alice_event(0, 'покажи доску'), 'owner')['user_state_update']
+    atomic = repo.atomic
+
+    def lose_commit(operation):
+        result = atomic(operation)
+        if isinstance(result, dict) and result.get('status') == 'DONE':
+            raise TimeoutError('commit response lost')
+        return result
+
+    monkeypatch.setattr(repo, 'atomic', lose_commit)
+    failed = alice.handle(alice_event(1, 'e2e4', original), 'owner')
+    assert 'покажи доску' in failed['response']['text']
+    assert failed['user_state_update'] == original
+    monkeypatch.setattr(repo, 'atomic', atomic)
+    stale = alice.handle(alice_event(2, 'e2e4', original, failed['session_state']), 'owner')
+    assert 'Позиция изменилась' in stale['response']['text']
+    refreshed = alice.handle(alice_event(3, 'покажи доску', original, stale['session_state']), 'owner')
+    assert refreshed['user_state_update']['game_ref']['revision'] == 2
+    assert refreshed['user_state_update']['game_state']['board_state'] == service.current('owner')['fen']
+    assert len(calls) == 1
+
+
+def test_recovery_does_not_claim_success_while_other_worker_owns_lease(core, monkeypatch):
+    repo, service, _, _ = core
+    start(service)
+    cmd = command(service, 'move', {'uci': 'e2e4'})
+    atomic = repo.atomic
+    now = [100]
+    service.clock = lambda: now[0]
+
+    def race(operation):
+        result = atomic(operation)
+        if isinstance(result, dict) and 'entry' in result:
+            raise TimeoutError
+        if isinstance(result, dict) and 'recover' in result:
+            with pytest.raises(TimeoutError):
+                service.execute('owner', 'lost', cmd)
+        return result
+
+    monkeypatch.setattr(repo, 'atomic', race)
+    with pytest.raises(TimeoutError):
+        service.execute('owner', 'lost', cmd)
+    now[0] += 11
+    busy = service.execute('owner', 'new-request', cmd)
+    assert busy['code'] == 'IN_PROGRESS'
+    assert 'восстановлена' not in busy['message']
+
+
 def test_repeat_of_storage_error_is_inline_and_does_not_need_database(core):
     repo, service, auth, _ = core
     alice = SharedAlice(service, auth)
