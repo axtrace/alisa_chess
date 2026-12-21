@@ -31,6 +31,8 @@ def pilot(monkeypatch, tmp_path):
     'config',
     [
         {'VOICE_YDB_PERCENT': '25'},
+        {'VOICE_YDB_PERCENT': '25', 'YDB_TABLE_PREFIX': 'prod_chess_', 'VOICE_CLOSED_PILOT': '1'},
+        {'VOICE_YDB_PERCENT': '25', 'YDB_TABLE_PREFIX': 'prod_chess_', 'SHARED_ALICE_AUTH': 'linked_token'},
         {'VOICE_CLOSED_PILOT': '1'},
         {'YDB_TABLE_PREFIX': 'prod_chess_'},
         {'SHARED_GAMES_ENABLED': 'false'},
@@ -42,8 +44,13 @@ def test_other_routes_keep_stockfish(pilot, monkeypatch, config):
     assert runtime.services()[1].engine is stockfish_move
 
 
-def test_book_reply_survives_retry_repeat_and_undo(pilot, monkeypatch, _stub_stockfish_engine):
+@pytest.mark.parametrize('production', [False, True])
+def test_book_reply_survives_retry_repeat_and_undo(pilot, monkeypatch, _stub_stockfish_engine, production):
+    if production:
+        monkeypatch.setenv('VOICE_YDB_PERCENT', '25')
+        monkeypatch.setenv('YDB_TABLE_PREFIX', 'prod_chess_')
     _, service, auth = runtime.services()
+    assert service.engine is openings.opening_or_stockfish
     alice = SharedAlice(service, auth)
     initial = start(service, skill_level=18)
     user = alice.handle(alice_event(0, 'покажи доску'), 'owner')['user_state_update']

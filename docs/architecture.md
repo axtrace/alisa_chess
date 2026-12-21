@@ -1,7 +1,7 @@
 # Архитектура проекта
 
-`alisa_chess` работает в двух контурах. Продовый голосовой навык сохраняет состояние
-через Яндекс Диалоги. Тестовый контур объединяет закрытый голосовой навык и
+`alisa_chess` работает в двух контурах. В проде часть игроков хранит партии в YDB,
+остальные — в Яндекс Диалогах. Тестовый контур объединяет закрытый голосовой навык и
 Android-приложение общей партией в YDB.
 
 ## Контуры
@@ -9,15 +9,15 @@ Android-приложение общей партией в YDB.
 | Параметр | Прод | Тестовый навык | Тестовый API приложения |
 | --- | --- | --- | --- |
 | Функция | `alice-chess-stable` | `alice-chess-testing` | `alice-chess-duo-api-testing` |
-| Точка входа | `alice_serverless.handler` | `shared_alice_serverless.handler` | `app_serverless.handler` |
+| Точка входа | `shared_alice_serverless.handler` | `shared_alice_serverless.handler` | `app_serverless.handler` |
 | Runtime | Python 3.14 | Python 3.14 | Python 3.14 |
 | Память | 8 ГиБ | 2 ГиБ | 1 ГиБ |
 | Таймаут функции | 5 с | 5 с | 30 с |
 | Движок в пакете | Stockfish 14.1 | Stockfish 14.1 | Stockfish 19 |
-| Зависимости | `requirements.txt` | `requirements-app.txt` | `requirements-app.txt` |
-| Состояние партии | Диалоги | Тестовая YDB | Та же тестовая YDB |
+| Зависимости | `requirements-app.txt` | `requirements-app.txt` | `requirements-app.txt` |
+| Состояние партии | Продовая YDB или Диалоги | Тестовая YDB | Та же тестовая YDB |
 | Вход | Backend основного навыка | Закрытый IAM-вызов Диалогов | HTTPS Gateway и device-токен |
-| Поставка | Ручной workflow production | Автоматически после слияния в master | Ручной workflow api-testing |
+| Поставка | Ручной workflow production-ydb | Автоматически после слияния в master | Ручной workflow api-testing |
 
 Значения задаются в [скрипте поставки](../.github/scripts/publish-function.py).
 Перед выпуском workflow сверяет их с активной версией функции.
@@ -25,9 +25,14 @@ Android-приложение общей партией в YDB.
 
 ## Прод
 
-### Обработка запроса
+В режиме `production-ydb` [точка входа](../shared_alice_serverless.py) определяет
+[группу игрока](ydb-production-rollout.md). Для группы YDB используется `SharedAlice`
+с дебютной книгой и повторным использованием Stockfish. Привязка экрана отключена.
+Остальные игроки без `game_ref` переходят в обычный обработчик.
 
-1. Диалоги передают `event` в [alice_serverless.handler](../alice_serverless.py).
+### Обработка запроса с хранением в Диалогах
+
+1. Точка входа передаёт `event` в [alice_serverless.handler](../alice_serverless.py).
 2. [AliceChess](../alice_chess.py) проверяет повторную доставку по `message_id`.
 3. Для нового запроса [GameState](../game_state.py) восстанавливает позицию и этап
    диалога из `state.user.game_state` для аккаунта или `state.application.game_state`
@@ -116,7 +121,7 @@ SQLite доступна при явном `CHESS_STORAGE=sqlite` для лока
 
 1. Сервис проверяет ID команды и ожидаемые ревизии, затем резервирует операцию
    короткой транзакцией Serializable Read Write.
-2. Диалог и Stockfish исполняются вне транзакции. В тестовом голосовом навыке после
+2. Диалог и Stockfish исполняются вне транзакции. В голосовых партиях YDB на тесте и в проде после
    выхода из книги [PilotEngine](adr/0002-stockfish-lifecycle.md) переиспользует один
    процесс на экземпляр Python. В остальных режимах процесс закрывается после расчёта.
 3. Новая транзакция проверяет lease и ревизию, сохраняет позицию, этап диалога,
