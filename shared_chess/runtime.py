@@ -10,15 +10,19 @@ from metrics import measure_duration
 logger = logging.getLogger(__name__)
 
 
+def _private_pilot():
+    return (
+        os.environ.get('SHARED_GAMES_ENABLED', '').lower() == 'true'
+        and os.environ.get('CHESS_STORAGE') == 'ydb'
+        and os.environ.get('SHARED_ALICE_AUTH') == 'dialogs_iam'
+        and 'VOICE_YDB_PERCENT' not in os.environ
+        and os.environ.get('VOICE_CLOSED_PILOT') != '1'
+    )
+
+
 def preload_pilot_modules():
     """Только тестовый навык. Драйвер и движок здесь не запускаем."""
-    if (
-        os.environ.get('SHARED_GAMES_ENABLED', '').lower() != 'true'
-        or os.environ.get('CHESS_STORAGE') != 'ydb'
-        or os.environ.get('SHARED_ALICE_AUTH') != 'dialogs_iam'
-        or 'VOICE_YDB_PERCENT' in os.environ
-        or os.environ.get('VOICE_CLOSED_PILOT') == '1'
-    ):
+    if not _private_pilot():
         return
     try:
         # Импорт диалога совмещаем с подключением драйвера в services().
@@ -58,4 +62,8 @@ def services():
     from shared_chess.auth import DeviceAuth
     from shared_chess.service import GameService
 
+    if _private_pilot() and os.environ.get('YDB_TABLE_PREFIX') == 'test_chess_':
+        from shared_chess.openings import opening_or_stockfish
+
+        return repository, GameService(repository, engine=opening_or_stockfish), DeviceAuth(repository)
     return repository, GameService(repository), DeviceAuth(repository)

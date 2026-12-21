@@ -1,0 +1,5 @@
+Compact selection from Lichess Rapid (May 2020), CC0 1.0.
+Source: https://github.com/Dash1971/chess-opening-book-builder/releases/tag/books-2020-05-v1
+Original games: https://database.lichess.org/
+License: https://creativecommons.org/publicdomain/zero/1.0/
+Derived with scripts/prepare_openings.py: up to 30 plies, up to three frequent legal moves, excluding mate in one for the opponent.

@@ -36,13 +36,25 @@ unzip -q dist/function.zip -d "$work/app"
 python -m venv "$work/venv"
 cd "$work/app"
 "$work/venv/bin/python" -m pip install -q -r requirements.txt
-"$work/venv/bin/python" - "$entrypoint" <<'PY'
+"$work/venv/bin/python" - "$entrypoint" "$target" <<'PY'
 import importlib
 import sys
+from pathlib import Path
 
 from game import Game
 
 assert callable(importlib.import_module(sys.argv[1]).handler)
+if sys.argv[2] == 'testing':
+    import chess
+    from shared_chess.openings import book_move
+
+    for level in range(1, 21):
+        board = chess.Board()
+        assert book_move(board, level) in board.legal_moves
+        board.push_san('e4')
+        assert book_move(board, level) in board.legal_moves
+else:
+    assert not Path('shared_chess/books').exists()
 with Game() as game:
     assert game.comp_move()
     name = game.engine.id['name']
