@@ -272,26 +272,47 @@ def test_alice_zero_id_exact_repeat_and_reply_budget(core):
     assert len(encode(response['user_state_update']).encode()) <= 1024
 
 
-def test_voice_move_needs_no_read_after_commit(core, monkeypatch):
+@pytest.mark.parametrize('with_ref, limit', [(False, 3), (True, 2)])
+def test_voice_move_needs_no_read_after_commit(core, monkeypatch, with_ref, limit):
     repo, service, auth, calls = core
     start(service)
     alice = SharedAlice(service, auth)
+    user = alice.handle(alice_event(0, 'покажи доску'), 'owner')['user_state_update'] if with_ref else {}
     atomic = repo.atomic
     transactions = []
 
     def until_commit(operation):
-        if len(transactions) >= 3:
+        if len(transactions) >= limit:
             raise TimeoutError('no time left for another transaction')
         transactions.append(operation)
         return atomic(operation)
 
     monkeypatch.setattr(repo, 'atomic', until_commit)
-    event = alice_event(0, 'e2e4')
+    event = alice_event(1, 'e2e4', user)
     reply = alice.handle(event, 'owner')
+    assert len(transactions) == limit
     assert reply['user_state_update']['game_ref']['revision'] == 2
     monkeypatch.setattr(repo, 'atomic', atomic)
     assert reply['user_state_update']['game_state']['board_state'] == service.current('owner')['fen']
     assert alice.handle(event, 'owner') == reply
+    assert len(calls) == 1
+
+
+def test_voice_retry_with_updated_reference_replays_without_rolling_back_device(core):
+    _, service, auth, calls = core
+    start(service)
+    alice = SharedAlice(service, auth)
+    user = alice.handle(alice_event(0, 'покажи доску'), 'owner')['user_state_update']
+    first = alice.handle(alice_event(1, 'e2e4', user), 'owner')
+    current = service.execute('owner', 'touch', command(service, 'new_game'))['snapshot']
+    # Ссылка обновилась, а session_state с репликой потерян.
+    updated = first['user_state_update']
+    replay = alice.handle(alice_event(1, 'e2e4', updated), 'owner')
+    assert replay['response'] == first['response']
+    assert replay['user_state_update']['game_ref']['game_id'] == current['game_id']
+    changed = alice.handle(alice_event(1, 'd2d4', updated), 'owner')
+    assert 'Номер сообщения' in changed['response']['text']
+    assert service.current('owner') == current
     assert len(calls) == 1
 
 
@@ -354,6 +375,34 @@ def test_lost_voice_commit_can_refresh_position_without_second_move(core, monkey
     refreshed = alice.handle(alice_event(3, 'покажи доску', original, stale['session_state']), 'owner')
     assert refreshed['user_state_update']['game_ref']['revision'] == 2
     assert refreshed['user_state_update']['game_state']['board_state'] == service.current('owner')['fen']
+    assert len(calls) == 1
+
+
+def test_retry_of_expired_reservation_uses_original_voice_command(core, monkeypatch):
+    repo, service, auth, calls = core
+    start(service)
+    alice = SharedAlice(service, auth)
+    user = alice.handle(alice_event(0, 'покажи доску'), 'owner')['user_state_update']
+    original = alice_event(1, 'e2e4', user)
+    atomic = repo.atomic
+
+    def interrupt(operation):
+        result = atomic(operation)
+        if isinstance(result, dict) and 'entry' in result:
+            raise TimeoutError
+        return result
+
+    monkeypatch.setattr(repo, 'atomic', interrupt)
+    alice.handle(original, 'owner')
+    monkeypatch.setattr(repo, 'atomic', atomic)
+    assert service.current('owner')['busy']
+    service.clock = lambda: 10**12
+    retry = copy.deepcopy(original)
+    retry['state']['user']['game_ref']['revision'] += 1
+    reply = alice.handle(retry, 'owner')
+    assert reply['user_state_update']['game_ref']['revision'] == 2
+    assert service.current('owner')['history_san'][0] == 'e4'
+    assert alice.handle(original, 'owner') == reply
     assert len(calls) == 1
 
 
@@ -588,11 +637,12 @@ def test_voice_and_touch_preserve_history_and_undo_the_same_turn(core):
     assert len(calls) == 2
 
 
-def test_missing_shared_record_is_not_reimported_from_old_context(core):
+@pytest.mark.parametrize('extra', [{}, {'dialog_revision': 1}])
+def test_missing_shared_record_is_not_reimported_from_old_context(core, extra):
     _, service, auth, _ = core
     alice = SharedAlice(service, auth)
     user = {
-        'game_ref': {'game_id': 'lost', 'revision': 2},
+        'game_ref': {'game_id': 'lost', 'revision': 2, **extra},
         'game_state': {'board_state': chess.STARTING_FEN, 'user_color': 'WHITE'},
     }
     reply = alice.handle(alice_event(0, 'e2e4', user), 'owner')
@@ -638,8 +688,9 @@ def test_voice_engine_runs_outside_transaction_and_blocks_touch(core):
 
     service.engine = engine
     alice = SharedAlice(service, auth)
+    user = alice.handle(alice_event(0, 'покажи доску'), 'owner')['user_state_update']
     with ThreadPoolExecutor() as pool:
-        future = pool.submit(alice.handle, alice_event(0, 'e2e4'), 'owner')
+        future = pool.submit(alice.handle, alice_event(1, 'e2e4', user), 'owner')
         assert entered.wait(3)
         try:
             result = service.execute('owner', 'touch', command(service, 'move', {'uci': 'd2d4'}))

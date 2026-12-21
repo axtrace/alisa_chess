@@ -167,7 +167,17 @@ class GameService:
             else {'status': 'RUNNING' if record else 'NOT_FOUND', 'code': 'IN_PROGRESS' if record else 'NOT_FOUND'}
         )
 
-    def execute(self, owner, operation_id, command, reply_context=None, *, include_voice=False, recovering=False):
+    def execute(
+        self,
+        owner,
+        operation_id,
+        command,
+        reply_context=None,
+        *,
+        include_voice=False,
+        recovering=False,
+        from_voice_ref=False,
+    ):
         command = Command.model_validate(command).model_dump(mode='json')
         digest = hashlib.sha256(encode(command).encode()).hexdigest()
         # Generated outside retriable callbacks, so retries keep the same identity.
@@ -186,7 +196,13 @@ class GameService:
             tx.prefetch(owner, [*keys, ('request_guards', operation_id)])
             now = self.clock()
             saved = tx.get('commands', owner, operation_id)
-            if saved and saved['digest'] != digest:
+            if saved and from_voice_ref:
+                # После потери ответа Диалоги могут прислать другую ревизию с тем же message_id.
+                if saved.get('reply_context', {}).get('input_hash') != reply_context['input_hash']:
+                    raise ServiceError('IDEMPOTENCY_KEY_REUSED', 'Номер сообщения уже использован для другого запроса.')
+                if saved['status'] != 'DONE' and saved['digest'] != digest:
+                    return {'resume': saved}
+            elif saved and saved['digest'] != digest:
                 raise ServiceError('IDEMPOTENCY_KEY_REUSED', 'Этот номер запроса уже использован для другой команды.')
             if saved and saved['status'] == 'DONE':
                 return {'result': replay(tx, saved['result'])}
@@ -195,6 +211,21 @@ class GameService:
                     'COMMAND_EXPIRED', 'Результат старой команды уже удалён. Команда не выполнена повторно.', 410
                 )
             player = tx.get('players', owner) or {'game_id': None, 'generation': 0}
+            same_game = command['game_id'] == player['game_id']
+            game = tx.get('games', owner, player['game_id']) if same_game and player['game_id'] else None
+            stale_position = command['expected_revision'] != (game['revision'] if game else None)
+            stale_dialog = command['type'] == 'voice' and command['payload']['dialog_revision'] != player.get(
+                'dialog_revision', 0
+            )
+            if from_voice_ref and not saved:
+                if not player['game_id'] and not self._dialog(player, None):
+                    raise ServiceError('RESTORE_FAILED', 'Общая партия недоступна. Попробуйте позже.', 503)
+                if same_game and not game:
+                    raise ServiceError('RESTORE_FAILED', 'Общая партия не найдена. Требуется восстановление.', 503)
+                if not same_game or stale_position or stale_dialog:
+                    raise ServiceError(
+                        'STALE_REVISION', 'Позиция изменилась на другом устройстве. Скажите «покажи доску».'
+                    )
             locked = player.get('operation')
             if locked and (player['lease_until'] > now or (recovering and locked != operation_id)):
                 return {
@@ -207,12 +238,11 @@ class GameService:
             if locked and locked != operation_id:
                 abandoned = tx.get('commands', owner, locked)
                 return {'recover': abandoned}
-            if command['game_id'] != player['game_id']:
+            if not same_game:
                 raise ServiceError('STALE_GAME', 'Партия изменилась. Обновите доску.')
-            game = tx.get('games', owner, player['game_id']) if player['game_id'] else None
-            if command['expected_revision'] != (game['revision'] if game else None):
+            if stale_position:
                 raise ServiceError('STALE_REVISION', 'Позиция изменилась. Повторите ход на обновлённой доске.')
-            if command['type'] == 'voice' and command['payload']['dialog_revision'] != player.get('dialog_revision', 0):
+            if stale_dialog:
                 raise ServiceError('STALE_REVISION', 'Диалог изменился. Повторите запрос.')
             if not game and command['type'] not in ('new_game', 'voice'):
                 raise ServiceError('NO_GAME', 'Сначала начните новую партию.')
@@ -234,6 +264,9 @@ class GameService:
             return {'entry': entry, 'game': game, 'dialog': self._dialog(player, game)}
 
         reserved = self.repository.atomic(reserve)
+        if 'resume' in reserved:
+            saved = reserved['resume']
+            return self.execute(owner, operation_id, saved['command'], saved['reply_context'], include_voice=True)
         if 'recover' in reserved:
             abandoned = reserved['recover']
             if not abandoned:
