@@ -114,7 +114,7 @@ flowchart TB
     subgraph CODE["Код внутри каждой функции"]
         S["GameService"]
         R["YdbRepository"]
-        E["Game / Stockfish 19"]
+        E["Game / Stockfish<br/>голос: 14.1, API: 19"]
         S --> R
         S <-->|UCI через Game| E
     end
@@ -266,8 +266,8 @@ NFR-3: Надежность
 
 Android-приложение обращается через HTTPS Gateway к отдельной функции
 `alice-chess-duo-api-testing` с обработчиком `app_serverless.handler`.
-Обе функции используют `GameService` и `YdbRepository`. Stockfish 19 запускается
-локально в функции, которая обрабатывает команду.
+Обе функции используют `GameService` и `YdbRepository`. Для голосового хода
+запускается Stockfish 14.1, для хода через API приложения — Stockfish 19.
 
 YDB хранит партию, этап разговора, журнал команд и полные ответы. В состоянии Диалогов
 остаются совместимый снимок партии, ссылка `game_ref` и ссылка на ответ либо короткий

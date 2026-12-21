@@ -52,7 +52,7 @@ def build(engine, destination, include_skill=False, *, target=None):
     if target in ('testing', 'production-ydb'):
         files.append(root / 'shared_alice_serverless.py')
     requirements = 'requirements.txt' if target == 'production' else 'requirements-app.txt'
-    if target in ('production', 'production-ydb'):
+    if target != 'api-testing':
         license_file = engine.parent / 'copyright'
         source = 'Stockfish 14.1-1 (Ubuntu). https://launchpad.net/ubuntu/+source/stockfish/14.1-1\n'
     else:

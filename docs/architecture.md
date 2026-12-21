@@ -13,7 +13,7 @@ Android-приложение общей партией в YDB.
 | Runtime | Python 3.14 | Python 3.14 | Python 3.14 |
 | Память | 8 ГиБ | 2 ГиБ | 1 ГиБ |
 | Таймаут функции | 5 с | 5 с | 30 с |
-| Движок в пакете | Stockfish 14.1 | Stockfish 19 | Stockfish 19 |
+| Движок в пакете | Stockfish 14.1 | Stockfish 14.1 | Stockfish 19 |
 | Зависимости | `requirements.txt` | `requirements-app.txt` | `requirements-app.txt` |
 | Состояние партии | Диалоги | Тестовая YDB | Та же тестовая YDB |
 | Вход | Backend основного навыка | Закрытый IAM-вызов Диалогов | HTTPS Gateway и device-токен |
