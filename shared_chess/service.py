@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from game import Game
 from game_state import GameState
-from metrics import emit_counter
+from metrics import emit_counter, emit_histogram
 from shared_chess.deadline import remaining
 from shared_chess.moves import extract_move
 from shared_chess.repository import encode
@@ -46,15 +46,22 @@ MESSAGES = {
 }
 
 
+# python-chess прибавляет timeout к limit.time. Сначала защищаем запись
+# ответа, затем оставляем запас на обмен с движком и короткий поиск.
+COMMIT_RESERVE = 0.35
+UCI_OVERHEAD = 0.10
+MIN_SEARCH = 0.05
+
+
 def stockfish_move(board, level):
     with Game(skill_level=level) as game:
-        # UCI startup includes loading the NNUE network. Reserve search/quit/commit,
-        # but do not abort a healthy cold engine after just 400 ms.
-        game.engine_timeout = remaining(1.5, reserve=0.65)
         game.board = board.copy(stack=True)
         game.set_skill_level(level)
-        game.engine.timeout = remaining(0.15, reserve=0.45)
-        game.time_level = min(game.time_level, remaining(1.0, reserve=0.6))
+        game.engine_timeout = remaining(1.5, reserve=COMMIT_RESERVE + UCI_OVERHEAD + MIN_SEARCH)
+        emit_histogram('skill.stockfish.startup_budget_ms', game.engine_timeout * 1000)
+        engine = game.engine  # Ленивая загрузка UCI и NNUE расходует часть общего бюджета.
+        engine.timeout = UCI_OVERHEAD
+        game.time_level = min(game.time_level, remaining(1.0, reserve=COMMIT_RESERVE + UCI_OVERHEAD))
         move_san = game.comp_move()
         if not move_san:
             raise RuntimeError('Stockfish did not return a move')

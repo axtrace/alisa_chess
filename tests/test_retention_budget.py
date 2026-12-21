@@ -120,6 +120,61 @@ def test_stockfish_limit_adapts_after_startup_and_always_quits(monkeypatch):
     game.__exit__.assert_called_once()
 
 
+@pytest.mark.parametrize('startup, expected', [(0.47, 0.18), (0.60, 0.05), (0.68, None)])
+def test_cold_start_recalculates_search_after_uci(monkeypatch, startup, expected):
+    # 1.4 с уже заняли подключение и транзакции. Старый лимит UCI был 450 мс.
+    clock = Mock(return_value=10.0)
+    monkeypatch.setattr('shared_chess.deadline.time.monotonic', clock)
+    engine = Mock()
+    engine.play.return_value.move = chess.Move.from_uci('e2e4')
+
+    def launch(command, *, timeout):
+        assert timeout == pytest.approx(0.60)
+        clock.return_value += startup
+        return engine
+
+    monkeypatch.setattr('chess.engine.SimpleEngine.popen_uci', launch)
+    with budget(2.5):
+        clock.return_value += 1.4
+        if expected is None:
+            with pytest.raises(TimeoutError):
+                stockfish_move(chess.Board(), 20)
+            engine.play.assert_not_called()
+        else:
+            assert stockfish_move(chess.Board(), 20).uci() == 'e2e4'
+            limit = engine.play.call_args.args[1]
+            assert limit.time == pytest.approx(expected)
+            assert remaining() - limit.time - engine.timeout == pytest.approx(0.35)
+    engine.quit.assert_called_once()
+
+
+def test_failed_voice_import_stops_driver_and_can_retry(monkeypatch):
+    from shared_chess import runtime
+
+    ydb = pytest.importorskip('ydb')
+    monkeypatch.setenv('CHESS_STORAGE', 'ydb')
+    monkeypatch.setenv('YDB_ENDPOINT', 'test')
+    monkeypatch.setenv('YDB_DATABASE', 'test')
+    monkeypatch.setenv('SHARED_GAMES_ENABLED', 'true')
+    first, second = Mock(), Mock()
+    monkeypatch.setattr(ydb, 'credentials_from_env_variables', Mock())
+    monkeypatch.setattr(ydb, 'Driver', Mock(side_effect=[first, second]))
+    monkeypatch.setattr(ydb, 'QuerySessionPool', Mock())
+    monkeypatch.setattr(runtime, '_load_voice_modules', Mock(side_effect=[ImportError('cold start'), None]))
+    runtime.services.cache_clear()
+    try:
+        with pytest.raises(ImportError):
+            runtime.services()
+        first.stop.assert_called_once()
+        first.wait.assert_not_called()
+        repository, _, _ = runtime.services()
+        assert repository.driver is second
+        assert runtime.services()[0] is repository
+        second.wait.assert_called_once()
+    finally:
+        runtime.services.cache_clear()
+
+
 def test_slow_uci_startup_still_returns_move_and_closes_process(tmp_path, monkeypatch):
     # A real UCI subprocess, not the global engine mock. The previous 400 ms
     # timeout fails during this startup before it can return any move.
