@@ -48,7 +48,7 @@ sequenceDiagram
     participant S as GameService
     participant DB as YDB
     participant C as AliceChess и VoiceGame
-    participant E as Stockfish 19
+    participant E as Stockfish 14.1
     D->>F: Закрытый IAM-вызов с запросом и state
     F->>F: Проверить функцию, навык, аккаунт / приложение и его allowlist
     F->>A: handle(event, owner)

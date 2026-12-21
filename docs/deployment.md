@@ -13,7 +13,7 @@
 
 | Цель | Обработчик | Память / таймаут | Движок | Настройки |
 | --- | --- | --- | --- | --- |
-| `testing` | `shared_alice_serverless.handler` | 2 ГиБ / 5 с | Stockfish 19 | Тестовый навык «Голосовые шахматы», YDB, закрытый IAM-вызов, текущий разрешённый тестер, тег `shared-pilot` |
+| `testing` | `shared_alice_serverless.handler` | 2 ГиБ / 5 с | Stockfish 14.1 | Тестовый навык «Голосовые шахматы», YDB, закрытый IAM-вызов, текущий разрешённый тестер, тег `shared-pilot` |
 | `api-testing` | `app_serverless.handler` | 1 ГиБ / 30 с | Stockfish 19 | Тестовая YDB и сервисный аккаунт API, тег Gateway `api-testing` |
 | `production` | `alice_serverless.handler` | 8 ГиБ / 5 с | Stockfish 14.1 | Состояние Диалогов, `requirements.txt`, без сервисного аккаунта исполнения |
 | `production-ydb` | `shared_alice_serverless.handler` | 8 ГиБ / 5 с | Stockfish 14.1 | Та же продовая функция; отдельная YDB и сервисный аккаунт, стабильная доля по ID игрока |
