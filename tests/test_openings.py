@@ -116,7 +116,7 @@ def test_fallback_keeps_level_and_position(tmp_path, monkeypatch, line):
         (tmp_path / '2100.bin').write_bytes(b'invalid')
     before = board.fen()
     engine = Mock(return_value=next(iter(board.legal_moves)))
-    monkeypatch.setattr(openings, 'stockfish_move', engine)
+    monkeypatch.setattr(openings, 'pilot_stockfish', engine)
     assert openings.opening_or_stockfish(board, 19) == engine.return_value
     engine.assert_called_once_with(board, 19)
     assert board.fen() == before

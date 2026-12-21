@@ -3,7 +3,7 @@
 import logging
 from pathlib import Path
 
-from shared_chess.service import stockfish_move
+from shared_chess.pilot_engine import pilot_stockfish
 
 logger = logging.getLogger(__name__)
 BOOKS = Path(__file__).with_name('books')
@@ -32,4 +32,4 @@ def book_move(board, level):
 
 def opening_or_stockfish(board, level):
     move = book_move(board, level)
-    return move if move is not None else stockfish_move(board, level)
+    return move if move is not None else pilot_stockfish(board, level)

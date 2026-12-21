@@ -17,7 +17,7 @@ Instructions for LLM agents (Codex, Cursor, Cline, Continue, Claude Code, etc.) 
 These are contracts that must NOT be broken. If it seems a task requires breaking one — ask first.
 
 1. **Stockfish is initialized lazily** ([`Game.engine`](game.py:58)). Do not call `popen_uci` in `__init__` without considering serverless cold start.
-2. **`engine.quit()` is mandatory**. The current solution is [`Game.__exit__`](game.py:179) and `with AliceChess() as alice` in [`alice_serverless.handler`](alice_serverless.py:18). Any code path that opens the engine must guarantee it is closed.
+2. **Every Stockfish process has one owner.** Request-owned engines must still close via `Game.quit()` on every exit. Only the private testing voice route may keep one lazy process per Python worker via [PilotEngine](shared_chess/pilot_engine.py). Reset each search, never overlap processes, discard unhealthy engines and close on shutdown. See [ADR-0002](docs/adr/0002-stockfish-lifecycle.md).
 3. **Idempotency by `message_id`**. A repeated request must never make a second engine move. The context-only handler replays `session_state.previous_response`. The shared handler retains the last 10 complete command results per player; an evicted result returns a safe expiration error. Permanent compact `request_guards` prevent re-execution after eviction.
 4. **`YANDEX.REPEAT` lives in `session_state.previous_response`**, not in `user_state_update`.
 5. **The selected player state is ALWAYS saved**, including in the catch-all: `user_state_update` for `session.user.user_id`, otherwise `application_state`. Never use the deprecated `session.user_id` as an account ID or implicitly merge the two scopes. Preserve input game state if initialization or restoration fails.
@@ -48,7 +48,7 @@ The optional production voice release uses the same scoped identities with deter
 monotonically increasing rollout cohorts. It uses dedicated production storage, keeps
 Stockfish 14.1 and excludes device pairing. See [production rollout](docs/ydb-production-rollout.md).
 Shared requests use a 2.5-second internal budget with a reserve for returning the reply.
-The engine uses the remaining budget and reserves 450 ms for commit. New schema
+The engine uses the remaining budget and reserves 350 ms for commit plus 100 ms for UCI. New schema
 (`request_guards`) must exist before deployment; an administrator prepares it explicitly with scripts/manage_shared_storage.py --apply.
 Old journal compaction is administrative, never performed in a user request.
 The rollback bridge returns a valid safe reply for a duplicate containing a YDB reference.
@@ -198,7 +198,11 @@ Any response fields (`response.text`, `response.tts`, `end_session`, `buttons`) 
 - Change the text format from [`texts.py`](texts.py:1) — this affects TTS and therefore the user experience.
 - Add new dependencies to `requirements.txt` without discussion (serverless cold start).
 - Commit local configs: `.venv/`, `tokens.py`, `exp.py`, the `stockfish` binary.
-- Run `git push` without an explicit command from the owner.
+- Run `git push` without the owner's permission. For requested changes targeting only
+  `alice-chess-testing`, the owner grants standing permission (unless explicitly overridden)
+  to push a feature branch, open a PR, merge into `master` after CI passes on the current
+  PR head, and verify the GitHub Actions deployment and the test function. This does not
+  authorize production releases, rollout changes, or deployments to other functions.
 
 ---
 
