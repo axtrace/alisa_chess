@@ -88,8 +88,12 @@ flowchart TB
         D <-->|Чтение и сохранение| S
     end
     U <-->|Голос и ответы| D
-    D -->|Запрос и state| F["alice-chess-stable<br/>alice_serverless.handler"]
-    F --> C["AliceChess и handlers"]
+    D -->|Запрос и state| F["alice-chess-stable<br/>shared_alice_serverless.handler"]
+    F -->|Контекст Диалогов| C["AliceChess и handlers"]
+    F -->|Группа YDB| A["SharedAlice и GameService"]
+    A <--> DB[("Продовая YDB")]
+    A --> B["Дебютная книга"]
+    B -->|Нет хода| P["PilotEngine / Stockfish 14.1"]
     C --> G["Game / python-chess"]
     G <-->|UCI| E["Stockfish 14.1<br/>процесс внутри функции"]
     F -->|response и обновления state| D
@@ -247,8 +251,11 @@ NFR-3: Надежность
 
 ## Прод
 
-Основной навык использует функцию `alice-chess-stable` с точкой входа
-`alice_serverless.handler`. `AliceChess` восстанавливает `GameStateV2` из
+В `alice-chess-stable` точка входа `shared_alice_serverless.handler` проверяет
+[допуск в YDB](ydb-production-rollout.md). В этой группе `SharedAlice` загружает партию
+из продовой базы, хранит ответы для повторов и использует [книгу](openings.md)
+или уже запущенный Stockfish. Остальные игроки без ссылки на партию попадают в
+`alice_serverless.handler`. Тогда `AliceChess` восстанавливает `GameStateV2` из
 `state.user.game_state` для аккаунта или `state.application.game_state` для анонима,
 выбирает обработчик по `SkillState` и возвращает обновлённую позицию через
 `user_state_update.game_state` или `application_state.game_state` соответственно.

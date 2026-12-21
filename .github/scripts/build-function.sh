@@ -44,7 +44,7 @@ from pathlib import Path
 from game import Game
 
 assert callable(importlib.import_module(sys.argv[1]).handler)
-if sys.argv[2] == 'testing':
+if sys.argv[2] in ('testing', 'production-ydb'):
     import chess
     from shared_chess.openings import book_move
 
@@ -70,7 +70,7 @@ if sys.argv[1] != 'alice_serverless':
         with budget(2.5):
             board = chess.Board()
             assert stockfish_move(board, level) in board.legal_moves
-if sys.argv[2] == 'testing':
+if sys.argv[2] in ('testing', 'production-ydb'):
     from shared_chess.openings import opening_or_stockfish, pilot_stockfish
 
     board = chess.Board()
