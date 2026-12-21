@@ -89,10 +89,11 @@ def _handle(event, context):
                 return legacy(event, context)
         else:
             raise ValueError('Unknown shared skill authorization mode')
-        from shared_chess.alice import SharedAlice
         from shared_chess.runtime import services
 
         _, service, auth = services()
+        from shared_chess.alice import SharedAlice
+
         if mode == 'linked_token':
             owner = auth.authenticate(access_token, 'skill')['owner']
         return SharedAlice(

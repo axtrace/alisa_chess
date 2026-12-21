@@ -9,7 +9,7 @@ from shared_chess.repository import TABLES, encode
 
 
 class YdbRepository:
-    def __init__(self, endpoint, database, prefix='chess_', driver=None):
+    def __init__(self, endpoint, database, prefix='chess_', driver=None, *, while_connecting=None):
         import ydb
 
         if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', prefix):
@@ -20,11 +20,13 @@ class YdbRepository:
             endpoint=endpoint, database=database, credentials=ydb.credentials_from_env_variables()
         )
         try:
+            if while_connecting is not None:
+                while_connecting()
             self.driver.wait(timeout=remaining(1.0), fail_fast=True)
+            self.pool = ydb.QuerySessionPool(self.driver, size=4)
         except Exception:
             self.driver.stop()
             raise
-        self.pool = ydb.QuerySessionPool(self.driver, size=4)
 
     def create_schema(self):
         """Вызывается явно при настройке, никогда не из обработчика запросов."""
