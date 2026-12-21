@@ -51,6 +51,10 @@ def build(engine, destination, include_skill=False, *, target=None):
         files.extend((root / directory).glob('*.py'))
     if target in ('testing', 'production-ydb'):
         files.append(root / 'shared_alice_serverless.py')
+    if target == 'testing':
+        books = root / 'shared_chess' / 'books'
+        files.extend(books / f'{rating}.bin' for rating in (900, 1100, 1400, 1600, 1900, 2100))
+        files.append(books / 'SOURCE.txt')
     requirements = 'requirements.txt' if target == 'production' else 'requirements-app.txt'
     if target != 'api-testing':
         license_file = engine.parent / 'copyright'
