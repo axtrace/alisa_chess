@@ -169,8 +169,8 @@ After moderator approval, the project retired the `Manual Deploy to TESTING YaCl
 
 ## Architecture
 
-- [`AliceChess`](alice_chess.py#L19) handles each request as a context manager so the UCI engine is closed afterwards.
-- [`Game`](game.py#L13) starts Stockfish on demand and calls `engine.quit()` through `__exit__`.
+- [`AliceChess`](alice_chess.py) coordinates the dialogue. [`Game`](game.py) starts Stockfish on demand and closes its own process on exit.
+- Outside the opening book, the private testing skill uses [PilotEngine](docs/adr/0002-stockfish-lifecycle.md) to reuse one process per worker and reset it before each search.
 - [`AliceChess.handle_request`](alice_chess.py#L53) routes requests by `SkillState`.
 - Each state has a [handler](handlers/) that inherits from [`BaseHandler`](handlers/base_handler.py#L10).
 - [`SpecialIntentHandler`](handlers/special_intent_handler.py#L15) handles commands such as help, show board, repeat, and new game across states.

@@ -36,7 +36,7 @@ unzip -q dist/function.zip -d "$work/app"
 python -m venv "$work/venv"
 cd "$work/app"
 "$work/venv/bin/python" -m pip install -q -r requirements.txt
-"$work/venv/bin/python" - "$entrypoint" "$target" <<'PY'
+timeout 60s "$work/venv/bin/python" - "$entrypoint" "$target" <<'PY'
 import importlib
 import sys
 from pathlib import Path
@@ -70,4 +70,18 @@ if sys.argv[1] != 'alice_serverless':
         with budget(2.5):
             board = chess.Board()
             assert stockfish_move(board, level) in board.legal_moves
+if sys.argv[2] == 'testing':
+    from shared_chess.openings import opening_or_stockfish, pilot_stockfish
+
+    board = chess.Board()
+    assert opening_or_stockfish(board, 1) in board.legal_moves
+    assert pilot_stockfish._engine is None
+    board.fullmove_number = 16  # Вне книги.
+    with budget(2.5):
+        board.push(opening_or_stockfish(board, 1))
+    engine = pilot_stockfish._engine
+    with budget(2.5):
+        assert opening_or_stockfish(board, 20) in board.legal_moves
+    assert pilot_stockfish._engine is engine and not engine.returncode.done()
+    # При штатном выходе Python должен остановить UCI через atexit без зависания.
 PY
