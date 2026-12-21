@@ -28,16 +28,17 @@ def allows_mate(board):
     return False
 
 
-def compact(reader):
+def compact(reader, moves):
     positions = {}
-    seen = set()
+    shortest = {}
     board = chess.Board()
 
     def visit():
         key = polyglot.zobrist_hash(board)
-        if (key, board.ply()) in seen:
+        # При перестановке ходов более короткий путь оставляет больше глубины для обхода.
+        if shortest.get(key, 2 * moves) <= board.ply():
             return
-        seen.add((key, board.ply()))
+        shortest[key] = board.ply()
         entries = sorted(reader.find_all(board), key=lambda e: (-e.weight, e.raw_move))
         total = sum(e.weight for e in entries)
         for index, entry in enumerate(entries):
@@ -45,7 +46,7 @@ def compact(reader):
             if index < 3 and entry.weight * 10 >= total and not allows_mate(board):
                 positions[key, entry.raw_move] = entry.weight
             # Игрок может выбрать и редкое продолжение.
-            if board.ply() < 6:
+            if board.ply() < 2 * moves:
                 visit()
             board.pop()
 
@@ -56,6 +57,7 @@ def compact(reader):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
+    parser.add_argument('--moves', type=int, choices=range(1, 16), default=15, help='Число ходов каждой стороны')
     parser.add_argument('--output', type=Path, default=Path(__file__).resolve().parents[1] / 'shared_chess' / 'books')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -64,7 +66,7 @@ def main():
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f'Не совпала контрольная сумма {path.name}')
         with polyglot.open_reader(path) as reader:
-            data = compact(reader)
+            data = compact(reader, args.moves)
         (args.output / f'{rating}.bin').write_bytes(data)
         print(rating, len(data) // polyglot.ENTRY_STRUCT.size, 'ходов,', len(data), 'байт', flush=True)
 

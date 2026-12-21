@@ -88,7 +88,25 @@ def test_opening_for_both_sides_and_defense_against_mate(level):
         board.pop()
 
 
-@pytest.mark.parametrize('line', ['h4 a5 h5', 'e4 e5 Nf3 Nc6 Bc4 Nf6', ''])
+MARSHALL = 'e4 e5 Nf3 Nc6 Bb5 a6 Ba4 b5 Bb3 Nf6 O-O Be7 Re1 O-O c3 d5 exd5 Nxd5 Nxe5 Nxe5 Rxe5 c6 d4 Bd6 Re1 Qh4 g3 Qh3 Be3 Bg4'.split()
+
+
+@pytest.mark.parametrize('limit', [5, 10, 15])
+def test_last_black_book_move_and_next_white_move(monkeypatch, limit):
+    board = chess.Board()
+    for san in MARSHALL[: 2 * limit - 1]:
+        board.push_san(san)
+    monkeypatch.setattr(openings, 'BOOK_MOVES', limit)
+    assert openings.book_move(board, 12) in board.legal_moves
+    board.push_san(MARSHALL[2 * limit - 1])
+    assert openings.book_move(board, 12) is None
+    if limit < 15:
+        # Отличаем ограничение глубины от отсутствия позиции в данных.
+        monkeypatch.setattr(openings, 'BOOK_MOVES', limit + 1)
+        assert openings.book_move(board, 12) in board.legal_moves
+
+
+@pytest.mark.parametrize('line', ['h4 a5 h5', ' '.join(MARSHALL), ''])
 def test_fallback_keeps_level_and_position(tmp_path, monkeypatch, line):
     board = chess.Board()
     for move in line.split():

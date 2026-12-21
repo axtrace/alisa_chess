@@ -1,4 +1,4 @@
-"""Первые три хода каждой стороны в тестовом голосовом навыке."""
+"""Локальные дебютные книги тестового голосового навыка."""
 
 import logging
 from pathlib import Path
@@ -7,12 +7,14 @@ from shared_chess.service import stockfish_move
 
 logger = logging.getLogger(__name__)
 BOOKS = Path(__file__).with_name('books')
+# Лимит для каждой стороны: 0 отключает книгу, в файлах есть до 15 ходов.
+BOOK_MOVES = 10
 # Те же группы, что и у лимитов Game.set_skill_level. Это не перевод Skill Level в Elo.
 BANDS = ((5, 900), (7, 1100), (10, 1400), (15, 1600), (17, 1900), (20, 2100))
 
 
 def book_move(board, level):
-    if board.ply() >= 6 or not 1 <= level <= 20 or board.chess960:
+    if board.ply() >= 2 * BOOK_MOVES or not 1 <= level <= 20 or board.chess960:
         return None
     from chess.polyglot import open_reader
 
