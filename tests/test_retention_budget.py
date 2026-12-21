@@ -1,5 +1,7 @@
 import copy
+import os
 import sqlite3
+import subprocess
 import sys
 import textwrap
 from unittest.mock import Mock
@@ -146,6 +148,31 @@ def test_cold_start_recalculates_search_after_uci(monkeypatch, startup, expected
             assert limit.time == pytest.approx(expected)
             assert remaining() - limit.time - engine.timeout == pytest.approx(0.35)
     engine.quit.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    'options, preload',
+    [({}, True), ({'VOICE_YDB_PERCENT': '25'}, False), ({'VOICE_CLOSED_PILOT': '1'}, False)],
+)
+def test_cold_import_only_preloads_private_pilot(options, preload):
+    # Новый процесс: pytest уже загрузил диалог при сборе тестов.
+    pytest.importorskip('ydb')
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('VOICE_', 'YDB_'))}
+    env.update(SHARED_GAMES_ENABLED='true', SHARED_ALICE_AUTH='dialogs_iam', CHESS_STORAGE='ydb', **options)
+    script = """
+import sys
+from unittest.mock import patch
+
+with patch('subprocess.Popen') as popen:
+    import shared_alice_serverless
+    from shared_chess.runtime import services
+
+    for module in ('ydb', 'shared_chess.alice', 'shared_chess.dialog'):
+        assert (module in sys.modules) == (sys.argv[1] == 'True'), module
+    assert services.cache_info().currsize == 0
+    popen.assert_not_called()
+"""
+    subprocess.run([sys.executable, '-c', script, str(preload)], env=env, check=True, timeout=15)
 
 
 def test_failed_voice_import_stops_driver_and_can_retry(monkeypatch):

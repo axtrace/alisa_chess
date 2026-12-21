@@ -6,8 +6,10 @@ from alice_state import has_account, player_state, player_state_update
 from logging_config import setup_logging
 from metrics import emit_counter, measure_skill_request
 from shared_chess.replies import inline_state
+from shared_chess.runtime import preload_pilot_modules
 
 setup_logging()
+preload_pilot_modules()
 
 
 def handler(event, context):

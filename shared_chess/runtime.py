@@ -1,15 +1,35 @@
 """Ленивая конфигурация: сбой YDB никогда не переключает партии на SQLite."""
 
+import logging
 import os
 from functools import lru_cache
+from importlib import import_module
 
 from metrics import measure_duration
 
+logger = logging.getLogger(__name__)
 
+
+def preload_pilot_modules():
+    """Только тестовый навык. Драйвер и движок здесь не запускаем."""
+    if (
+        os.environ.get('SHARED_GAMES_ENABLED', '').lower() != 'true'
+        or os.environ.get('CHESS_STORAGE') != 'ydb'
+        or os.environ.get('SHARED_ALICE_AUTH') != 'dialogs_iam'
+        or 'VOICE_YDB_PERCENT' in os.environ
+        or os.environ.get('VOICE_CLOSED_PILOT') == '1'
+    ):
+        return
+    try:
+        import_module('ydb')
+        _load_voice_modules()
+    except Exception as error:
+        # Обычный путь повторит импорт после проверки доступа.
+        logger.warning('Ошибка предзагрузки модулей навыка: %s', type(error).__name__)
+
+
+@lru_cache(maxsize=1)
 def _load_voice_modules():
-    # Драйвер уже ищет узлы YDB в фоне. Не запускаем сам движок до хода.
-    from importlib import import_module
-
     with measure_duration('skill.voice.import_ms'):
         import_module('shared_chess.alice')
         import_module('shared_chess.dialog')
