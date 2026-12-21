@@ -198,7 +198,11 @@ Any response fields (`response.text`, `response.tts`, `end_session`, `buttons`) 
 - Change the text format from [`texts.py`](texts.py:1) — this affects TTS and therefore the user experience.
 - Add new dependencies to `requirements.txt` without discussion (serverless cold start).
 - Commit local configs: `.venv/`, `tokens.py`, `exp.py`, the `stockfish` binary.
-- Run `git push` without an explicit command from the owner.
+- Run `git push` without the owner's permission. For requested changes targeting only
+  `alice-chess-testing`, the owner grants standing permission (unless explicitly overridden)
+  to push a feature branch, open a PR, merge into `master` after CI passes on the current
+  PR head, and verify the GitHub Actions deployment and the test function. This does not
+  authorize production releases, rollout changes, or deployments to other functions.
 
 ---
 
