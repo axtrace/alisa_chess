@@ -52,6 +52,7 @@ def build(engine, destination, include_skill=False, *, target=None):
     if target in ('testing', 'production-ydb'):
         files.append(root / 'shared_alice_serverless.py')
     if target == 'testing':
+        files.append(root / 'scripts' / 'engine_probe.py')
         books = root / 'shared_chess' / 'books'
         files.extend(books / f'{rating}.bin' for rating in (900, 1100, 1400, 1600, 1900, 2100))
         files.append(books / 'SOURCE.txt')

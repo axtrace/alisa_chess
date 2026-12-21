@@ -26,6 +26,7 @@ def handler(event, context):
 
 
 def _handle(event, context):
+    started = time.monotonic()
     user = player_state(event)
     enabled = os.environ.get('SHARED_GAMES_ENABLED', '').lower() == 'true'
     # Existing users stay on the current handler until explicitly enabled and linked.
@@ -104,6 +105,18 @@ def _handle(event, context):
 
         if mode == 'linked_token':
             owner = auth.authenticate(access_token, 'skill')['owner']
+        if (
+            'engine_probe' in event
+            and mode == 'dialogs_iam'
+            and context.function_name == 'd4e8q2rnrsp61kcn3n2c'
+            and has_account(session)
+            and os.environ.get('YDB_TABLE_PREFIX') == 'test_chess_'
+            and percent is None
+            and os.environ.get('VOICE_CLOSED_PILOT') != '1'
+        ):
+            from scripts.engine_probe import measure
+
+            return measure(event, service, auth, started)
         return SharedAlice(
             service,
             auth,
