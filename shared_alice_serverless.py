@@ -1,21 +1,27 @@
 """Опциональная точка входа голосового навыка с fail-closed авторизацией общего режима."""
 
 import os
+import time
 
 from alice_state import has_account, player_state, player_state_update
 from logging_config import setup_logging
 from metrics import emit_counter, measure_skill_request
+from shared_chess.deadline import budget
 from shared_chess.replies import inline_state
 from shared_chess.runtime import preload_pilot_modules
 
+_init_started = time.monotonic()
 setup_logging()
 preload_pilot_modules()
+# Списываем предзагрузку только один раз. Простой до первого запроса не учитываем.
+_init_cost = iter((time.monotonic() - _init_started,))
+HANDLER_LIMIT = 2.5
+COLD_LIMIT = 2.7  # Оставляем 300 мс на запуск среды и доставку ответа.
 
 
 def handler(event, context):
-    from shared_chess.deadline import budget
-
-    with budget(2.5), measure_skill_request('voice-ydb' if 'VOICE_YDB_PERCENT' in os.environ else 'pilot'):
+    seconds = min(HANDLER_LIMIT, COLD_LIMIT - next(_init_cost, 0.0))
+    with budget(seconds), measure_skill_request('voice-ydb' if 'VOICE_YDB_PERCENT' in os.environ else 'pilot'):
         return _handle(event, context)
 
 

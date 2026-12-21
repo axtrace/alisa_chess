@@ -58,6 +58,33 @@ class SharedAlice:
                 response = resolve_reply(self.service.repository, owner, context, previous)
                 return self._envelope(session, response, user, {**saved, 'last_message_id': message_id})
             operation_id = encode(['alice', context['skill_id'], context['session_id'], message_id])
+            code = re.search(r'(?:подключить экран|подключи экран).*?(\d{6})', text)
+            expected = user.get('game_ref')
+            confirmation = saved.get('confirm')  # Контекст прежней версии пилота.
+            validator = IntentValidator(event)
+            reading = (
+                position_query(request)
+                or not text
+                or validator.validate_help()
+                or validator.validate_show_board()
+                or validator.validate_whatcanyoudo()
+                or text == 'продолжить'
+            )
+            if (
+                expected
+                and expected.get('game_id')
+                and type(expected.get('revision')) is int
+                and type(expected.get('dialog_revision')) is int
+                and not reading
+                and not confirmation
+                and not (self.pairing_enabled and (code or saved.get('pairing_code')))
+            ):
+                # Ссылка задаёт только ожидаемые ревизии. Позицию берём из БД при резервировании.
+                command = self._voice_command(operation_id, session, request, expected)
+                result = self.service.execute(
+                    owner, operation_id, command, context, include_voice=True, from_voice_ref=True
+                )
+                return self._command_reply(session, user, result)
             entry, voice = self.service.voice_input(owner, operation_id)
             if entry:
                 if entry.get('reply_context', {}).get('input_hash') != request_hash:
@@ -66,7 +93,6 @@ class SharedAlice:
                     owner, operation_id, entry['command'], entry.get('reply_context'), include_voice=True
                 )
                 return self._command_reply(session, user, result)
-            code = re.search(r'(?:подключить экран|подключи экран).*?(\d{6})', text)
             if self.pairing_enabled and code:
                 response, state = inline_state(
                     message_id, 'Подключить экран с этим кодом к вашей партии? Скажите «да» или «нет».'
@@ -86,16 +112,6 @@ class SharedAlice:
             if not voice['game_state'] and user.get('game_state'):
                 voice = self.service.import_legacy(owner, user['game_state'], include_voice=True)
             current = voice['snapshot']
-            expected = user.get('game_ref')
-            validator = IntentValidator(event)
-            reading = (
-                position_query(request)
-                or not text
-                or validator.validate_help()
-                or validator.validate_show_board()
-                or validator.validate_whatcanyoudo()
-                or text == 'продолжить'
-            )
             if (
                 expected
                 and not reading
@@ -106,18 +122,9 @@ class SharedAlice:
                 )
             ):
                 raise ServiceError('STALE_REVISION', 'Позиция изменилась на другом устройстве. Скажите «покажи доску».')
-            command = {
-                'request_id': str(uuid.uuid5(uuid.NAMESPACE_URL, operation_id)),
-                'game_id': current['game_id'],
-                'expected_revision': current['revision'],
-                'type': 'voice',
-                'payload': {
-                    'dialog_revision': voice['dialog_revision'],
-                    'request': request,
-                    'session': {'message_id': message_id, 'new': session.get('new', False)},
-                },
-            }
-            confirmation = saved.get('confirm')  # Контекст прежней версии пилота.
+            command = self._voice_command(
+                operation_id, session, request, {**current, 'dialog_revision': voice['dialog_revision']}
+            )
             if confirmation:
                 if (
                     confirmation['game_id'] != current['game_id']
@@ -139,6 +146,20 @@ class SharedAlice:
                 message_id, 'Хранилище временно недоступно. Чтобы проверить позицию, скажите «покажи доску».'
             )
             return self._envelope(session, response, user, state)
+
+    @staticmethod
+    def _voice_command(operation_id, session, request, ref):
+        return {
+            'request_id': str(uuid.uuid5(uuid.NAMESPACE_URL, operation_id)),
+            'game_id': ref['game_id'],
+            'expected_revision': ref['revision'],
+            'type': 'voice',
+            'payload': {
+                'dialog_revision': ref['dialog_revision'],
+                'request': request,
+                'session': {'message_id': session['message_id'], 'new': session.get('new', False)},
+            },
+        }
 
     def _command_reply(self, session, user, result):
         if 'voice' in result:

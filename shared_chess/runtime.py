@@ -21,8 +21,8 @@ def preload_pilot_modules():
     ):
         return
     try:
+        # Импорт диалога совмещаем с подключением драйвера в services().
         import_module('ydb')
-        _load_voice_modules()
     except Exception as error:
         # Обычный путь повторит импорт после проверки доступа.
         logger.warning('Ошибка предзагрузки модулей навыка: %s', type(error).__name__)

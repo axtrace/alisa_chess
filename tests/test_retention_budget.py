@@ -13,6 +13,7 @@ from test_shared_chess import alice_event, command, start
 from test_shared_chess import core as core_fixture
 
 import alice_serverless
+import shared_alice_serverless
 from shared_chess.alice import SharedAlice
 from shared_chess.deadline import budget, remaining
 from shared_chess.repository import TABLES
@@ -100,6 +101,31 @@ def test_deadline_reserves_time_for_commit(monkeypatch):
             remaining(1.0, reserve=0.45)
 
 
+def test_first_request_charges_preload_once_and_preserves_warm_search(monkeypatch):
+    clock = Mock(return_value=1000.0)
+    monkeypatch.setattr('shared_chess.deadline.time.monotonic', clock)
+    monkeypatch.setattr(shared_alice_serverless, '_init_cost', iter((0.85,)))
+    engine = Mock()
+    engine.play.return_value.move = chess.Move.from_uci('e2e4')
+
+    def launch(command, *, timeout):
+        clock.return_value += 0.35
+        return engine
+
+    def move(event, context):
+        clock.return_value += 0.90  # Диалог, подключение и резервирование.
+        assert stockfish_move(chess.Board(), 18).uci() == 'e2e4'
+        return engine.play.call_args.args[1].time
+
+    monkeypatch.setattr('chess.engine.SimpleEngine.popen_uci', launch)
+    monkeypatch.setattr(shared_alice_serverless, '_handle', move)
+    assert shared_alice_serverless.handler({}, None) == pytest.approx(0.15)
+    clock.return_value += 60
+    assert shared_alice_serverless.handler({}, None) == pytest.approx(0.80)
+    assert engine.quit.call_count == 2
+    assert remaining() == 3.0
+
+
 def test_nested_budget_cannot_extend_outer_deadline(monkeypatch):
     clock = Mock(return_value=10.0)
     monkeypatch.setattr('shared_chess.deadline.time.monotonic', clock)
@@ -167,8 +193,9 @@ with patch('subprocess.Popen') as popen:
     import shared_alice_serverless
     from shared_chess.runtime import services
 
-    for module in ('ydb', 'shared_chess.alice', 'shared_chess.dialog'):
-        assert (module in sys.modules) == (sys.argv[1] == 'True'), module
+    assert ('ydb' in sys.modules) == (sys.argv[1] == 'True')
+    for module in ('shared_chess.alice', 'shared_chess.dialog'):
+        assert module not in sys.modules, module
     assert services.cache_info().currsize == 0
     popen.assert_not_called()
 """
