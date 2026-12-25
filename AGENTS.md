@@ -16,7 +16,7 @@ Instructions for LLM agents (Codex, Cursor, Cline, Continue, Claude Code, etc.) 
 
 These are contracts that must NOT be broken. If it seems a task requires breaking one — ask first.
 
-1. **Stockfish is initialized lazily** ([`Game.engine`](game.py:58)). Do not call `popen_uci` in `__init__` without considering serverless cold start.
+1. **Stockfish is initialized lazily** ([`Game.engine`](game.py:58)). In the authorized YDB voice cohorts only, a predicted move outside the book may start UCI alongside YDB initialization. Never search based on the Dialogs hint: reserve the command and validate the authoritative position first.
 2. **Every Stockfish process has one owner.** Request-owned engines must still close via `Game.quit()` on every exit. Only the testing and production YDB voice cohorts may keep one lazy process per Python worker via [PilotEngine](shared_chess/pilot_engine.py). Reset each search, never overlap shared searches, discard unhealthy engines and close on shutdown. See [ADR-0002](docs/adr/0002-stockfish-lifecycle.md).
 3. **Idempotency by `message_id`**. A repeated request must never make a second engine move. The context-only handler replays `session_state.previous_response`. The shared handler retains the last 10 complete command results per player; an evicted result returns a safe expiration error. Permanent compact `request_guards` prevent re-execution after eviction.
 4. **`YANDEX.REPEAT` lives in `session_state.previous_response`**, not in `user_state_update`.

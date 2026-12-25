@@ -97,18 +97,20 @@ def _handle(event, context):
                 return legacy(event, context)
         else:
             raise ValueError('Unknown shared skill authorization mode')
-        from shared_chess.runtime import services
+        from shared_chess.runtime import prepare_voice_move, services
 
-        _, service, auth = services()
-        from shared_chess.alice import SharedAlice
+        snapshot = None if repeats or duplicate else user.get('game_state')
+        with prepare_voice_move(snapshot, request):
+            _, service, auth = services()
+            from shared_chess.alice import SharedAlice
 
-        if mode == 'linked_token':
-            owner = auth.authenticate(access_token, 'skill')['owner']
-        return SharedAlice(
-            service,
-            auth,
-            pairing_enabled='VOICE_YDB_PERCENT' not in os.environ and os.environ.get('VOICE_CLOSED_PILOT') != '1',
-        ).handle(event, owner)
+            if mode == 'linked_token':
+                owner = auth.authenticate(access_token, 'skill')['owner']
+            return SharedAlice(
+                service,
+                auth,
+                pairing_enabled='VOICE_YDB_PERCENT' not in os.environ and os.environ.get('VOICE_CLOSED_PILOT') != '1',
+            ).handle(event, owner)
     except Exception as error:
         emit_counter('skill.shared.error', tags={'kind': type(error).__name__})
         response, state = inline_state(
