@@ -160,6 +160,7 @@ python3 -m unittest discover tests
 
 - [`AliceChess`](alice_chess.py) управляет диалогом. [`Game`](game.py) запускает Stockfish по необходимости и закрывает свой процесс при выходе из контекста.
 - Для голосовых партий в YDB на тесте и в проде после выхода из [книги](docs/openings.md) [PilotEngine](docs/adr/0002-stockfish-lifecycle.md) переиспользует один процесс между запросами, сбрасывая его состояние перед каждым расчётом.
+- Если по снимку Диалогов вероятен ход вне книги, тестовый навык [готовит Stockfish параллельно с YDB](docs/architecture.md#подготовка-stockfish). Поиск начинается после проверки позиции и резервирования команды. [Замер холодного старта](docs/stockfish-cold-start.md).
 - Маршрутизация по состояниям реализована в [`AliceChess.handle_request`](alice_chess.py:49) на основе `SkillState`.
 - Каждое состояние обрабатывается соответствующим хендлером из [`handlers/`](handlers/), наследующим [`BaseHandler`](handlers/base_handler.py:8).
 - Специальные команды (помощь, показ доски, повтор, новая игра и т. д.) обрабатываются в [`SpecialIntentHandler`](handlers/special_intent_handler.py:10) независимо от текущего состояния.

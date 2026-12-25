@@ -171,6 +171,7 @@ After moderator approval, the project retired the `Manual Deploy to TESTING YaCl
 
 - [`AliceChess`](alice_chess.py) coordinates the dialogue. [`Game`](game.py) starts Stockfish on demand and closes its own process on exit.
 - Outside the opening book, the testing and production YDB voice cohorts use [PilotEngine](docs/adr/0002-stockfish-lifecycle.md) to reuse one process per worker and reset it before each search.
+- When the Dialogs snapshot suggests a move outside the book, the test skill [starts Stockfish while connecting to YDB](docs/architecture.md#подготовка-stockfish). Search waits for position validation and command reservation. See the [cold start measurements](docs/stockfish-cold-start.md).
 - [`AliceChess.handle_request`](alice_chess.py#L53) routes requests by `SkillState`.
 - Each state has a [handler](handlers/) that inherits from [`BaseHandler`](handlers/base_handler.py#L10).
 - [`SpecialIntentHandler`](handlers/special_intent_handler.py#L15) handles commands such as help, show board, repeat, and new game across states.

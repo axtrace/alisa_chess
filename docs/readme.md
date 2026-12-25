@@ -110,21 +110,27 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    U["Игрок"] -->|Голос| D["Алиса / тестовый навык"]
+    subgraph PLATFORM["Внешний контур Яндекса"]
+        D["Алиса / тестовый навык"]
+        DS["Состояние Диалогов<br/>game_state, game_ref и session"]
+        D <--> DS
+    end
+    U["Игрок"] -->|Голос| D
     U -->|Касания| A["Android-приложение"]
     D -->|Закрытый IAM-вызов| V["alice-chess-testing<br/>shared_alice_serverless.handler"]
     A -->|HTTPS и device-токен| GW["API Gateway<br/>маршруты устройства"]
     GW --> API["alice-chess-duo-api-testing<br/>app_serverless.handler"]
-    subgraph CODE["Код внутри каждой функции"]
-        S["GameService"]
-        R["YdbRepository"]
-        E["Game / Stockfish<br/>голос: 14.1, API: 19"]
-        S --> R
-        S <-->|UCI через Game| E
-    end
-    V -->|SharedAlice и штатный диалог| S
-    API -->|ChessApi| S
-    R <--> DB[("Тестовая YDB<br/>партии, диалог, команды, ответы и привязки")]
+    V -->|SharedAlice| S["Голосовой GameService"]
+    V -.->|Подготовка по снимку| E["PilotEngine / Stockfish 14.1"]
+    S --> B["Дебютная книга"]
+    B -->|Нет ответа после проверки позиции| E
+    API -->|ChessApi| T["Экранный GameService"]
+    T -->|На каждый расчёт| G["Game / Stockfish 19"]
+    S <-->|YdbRepository| DB[("Тестовая YDB<br/>партии, диалог, команды, ответы и привязки")]
+    T <-->|YdbRepository| DB
+    style PLATFORM fill:#f3f4f6,stroke:#9ca3af,stroke-dasharray:5 5,color:#4b5563
+    classDef external fill:#f3f4f6,stroke:#9ca3af,color:#374151
+    class D,DS external
 ```
 
 Системная доставка речи в открытый APK через YaOS AppFunctions проверяется отдельно
@@ -254,13 +260,15 @@ NFR-3: Надежность
 В `alice-chess-stable` точка входа `shared_alice_serverless.handler` проверяет
 [допуск в YDB](ydb-production-rollout.md). В этой группе `SharedAlice` загружает партию
 из продовой базы, хранит ответы для повторов и использует [книгу](openings.md)
-или уже запущенный Stockfish. Остальные игроки без ссылки на партию попадают в
+или Stockfish 14.1. На 25 декабря 2026 года в проде действует доля 50%:
+если процесса ещё нет, его запускают после резервирования команды при промахе книги.
+Остальные игроки без ссылки на партию попадают в
 `alice_serverless.handler`. Тогда `AliceChess` восстанавливает `GameStateV2` из
 `state.user.game_state` для аккаунта или `state.application.game_state` для анонима,
 выбирает обработчик по `SkillState` и возвращает обновлённую позицию через
 `user_state_update.game_state` или `application_state.game_state` соответственно.
 
-Повторная доставка проверяется по `session_state.last_message_id`.
+В режиме хранения в Диалогах повторная доставка проверяется по `session_state.last_message_id`.
 Полный предыдущий ответ хранится в `session_state.previous_response` и используется
 для дубликата и команды «Повтори». Ход рассчитывает локальный Stockfish 14.1 через UCI.
 
@@ -270,6 +278,11 @@ NFR-3: Надежность
 `shared_alice_serverless.handler`. Для разрешённого аккаунта `SharedAlice` загружает
 партию из YDB. Голосовой диалог исполняют те же `AliceChess` и `handlers/`
 через адаптер `shared_chess/dialog.py`.
+
+На тесте первый ход вне книги может [запустить подготовку Stockfish заранее](architecture.md#подготовка-stockfish).
+Пока движок загружается, функция подключается к YDB и при необходимости переносит партию.
+Снимок Диалогов нужен для прогноза. Поиск ответа начинается только после проверки
+позиции и резервирования команды в YDB. [Условия и результаты замера](stockfish-cold-start.md).
 
 Android-приложение обращается через HTTPS Gateway к отдельной функции
 `alice-chess-duo-api-testing` с обработчиком `app_serverless.handler`.
