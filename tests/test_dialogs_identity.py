@@ -258,7 +258,9 @@ def test_legacy_user_id_does_not_identify_an_account_or_application(native):
 
 
 @pytest.mark.parametrize('anonymous', [False, True])
-@pytest.mark.parametrize(('previous', 'next_stage', 'bucket'), [('1', '5', 3), ('25', '35', 34)])
+@pytest.mark.parametrize(
+    ('previous', 'next_stage', 'bucket'), [('1', '5', 3), ('25', '35', 34), ('35', '50', 49), ('50', '100', 50)]
+)
 def test_production_cohorts_are_stable_across_sessions_and_import_once(
     native, monkeypatch, anonymous, previous, next_stage, bucket
 ):

@@ -173,15 +173,18 @@ def test_invalid_production_transition_stops_before_upload(prod_rollout, monkeyp
     assert not any('put-object' in c or 'create' in c for c in calls)
 
 
-def test_production_requires_35_before_full_rollout(prod_rollout, monkeypatch):
-    _, state = prod_rollout
-    for run, stage in enumerate(('1', '5', '25', '25', '35'), start=20):
+def test_production_requires_intermediate_stages_before_full_rollout(prod_rollout, monkeypatch):
+    calls, state = prod_rollout
+    for run, stage in enumerate(('1', '5', '25', '25', '35', '50', '50', '100'), start=20):
         monkeypatch.setenv('EXPECTED_ACTIVE_VERSION', state['id'])
         monkeypatch.setenv('GITHUB_RUN_ID', str(run))
-        if stage == '35':
-            monkeypatch.setenv('ROLLOUT_PERCENT', '100')
+        forbidden = {'25': '50', '35': '100', '50': '35'}.get(state['environment'].get('VOICE_YDB_PERCENT'))
+        if forbidden:
+            before = len(calls)
+            monkeypatch.setenv('ROLLOUT_PERCENT', forbidden)
             with pytest.raises(ValueError, match='cohort'):
                 release.publish()
+            assert not any('put-object' in c or 'create' in c for c in calls[before:])
         monkeypatch.setenv('ROLLOUT_PERCENT', stage)
         release.publish()
         assert state['environment']['VOICE_YDB_PERCENT'] == stage
