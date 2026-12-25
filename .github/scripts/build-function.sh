@@ -77,7 +77,8 @@ if sys.argv[2] in ('testing', 'production-ydb'):
     assert opening_or_stockfish(board, 1) in board.legal_moves
     assert pilot_stockfish._engine is None
     board.fullmove_number = 16  # Вне книги.
-    with budget(2.5):
+    with budget(2.5), pilot_stockfish.prepare(lambda: True):
+        assert pilot_stockfish._starting is not None
         board.push(opening_or_stockfish(board, 1))
     engine = pilot_stockfish._engine
     with budget(2.5):

@@ -1,15 +1,22 @@
 import sys
 import textwrap
 from concurrent.futures import Future
+from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import chess
 import chess.engine
 import pytest
+from test_golden_games import make_event
 
-from shared_chess import pilot_engine
+import shared_alice_serverless
+from shared_chess import openings, pilot_engine, runtime
 from shared_chess.deadline import budget
+from shared_chess.dialogs_identity import dialogs_owner
 from shared_chess.pilot_engine import PilotEngine
+from shared_chess.repository import SQLiteRepository
+from shared_chess.state import SharedGameState
 
 
 @pytest.fixture
@@ -147,3 +154,148 @@ def test_no_start_when_commit_reserve_is_at_risk(_stub_stockfish_engine):
     with budget(0.4), pytest.raises(TimeoutError):
         PilotEngine()(chess.Board(), 1)
     _stub_stockfish_engine.assert_not_called()
+
+
+@pytest.fixture
+def voice_move(monkeypatch, uci, tmp_path):
+    pilot, _, _, _ = uci
+    monkeypatch.setattr(openings, 'pilot_stockfish', pilot)
+    board = chess.Board()
+    board.fullmove_number = 16
+    snapshot = SharedGameState(initial_fen=board.fen()).legacy_snapshot()
+    slots = {'file_to': {'value': 'e'}, 'rank_to': {'value': '4'}}
+    event = make_event('е четыре', {'CHESS_MOVE': {'slots': slots}}, user_state=snapshot)
+    context = SimpleNamespace(function_name='test-function')
+    for key, value in {
+        'SHARED_GAMES_ENABLED': 'true',
+        'SHARED_ALICE_AUTH': 'dialogs_iam',
+        'CHESS_STORAGE': 'ydb',
+        'SHARED_DIALOGS_FUNCTION_ID': context.function_name,
+        'SHARED_DIALOGS_SKILL_ID': event['session']['skill_id'],
+        'YDB_ENDPOINT': 'test',
+        'YDB_DATABASE': 'test',
+        'YDB_TABLE_PREFIX': 'test_chess_',
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv('VOICE_YDB_PERCENT', raising=False)
+    monkeypatch.delenv('VOICE_CLOSED_PILOT', raising=False)
+    owner = dialogs_owner(event, context)
+    monkeypatch.setenv('SHARED_DIALOGS_ALLOWED_OWNER', owner)
+    repo = SQLiteRepository(tmp_path / 'games.sqlite')
+    monkeypatch.setattr('shared_chess.ydb_repository.YdbRepository', lambda *args, **kwargs: repo)
+    runtime.services.cache_clear()
+    yield event, context, owner, repo
+    runtime.services.cache_clear()
+
+
+@pytest.mark.parametrize('production', [False, True])
+def test_uci_overlaps_connection_and_import_but_search_waits_for_reservation(voice_move, uci, monkeypatch, production):
+    event, context, owner, repo = voice_move
+    _, engines, _, commands = uci
+    if production:
+        monkeypatch.setenv('VOICE_YDB_PERCENT', '50')
+        monkeypatch.setenv('VOICE_YDB_OWNER', owner)
+        monkeypatch.setenv('YDB_TABLE_PREFIX', 'prod_chess_')
+    starting, imported = Event(), Event()
+    launch = chess.engine.SimpleEngine.popen_uci
+    atomic = repo.atomic
+
+    def start(*args, **kwargs):
+        starting.set()
+        assert imported.wait(1), 'Запуск должен идти параллельно с импортом'
+        return launch(*args, **kwargs)
+
+    def connect(*args, **kwargs):
+        assert starting.wait(1), 'Подключение не должно предшествовать запуску UCI'
+        return repo
+
+    def transact(operation):
+        result = atomic(operation)
+        if operation.__name__ == 'migrate':
+            imported.set()
+        if operation.__name__ == 'reserve':
+            assert not commands.exists() or 'go movetime' not in commands.read_text()
+        return result
+
+    monkeypatch.setattr(chess.engine.SimpleEngine, 'popen_uci', start)
+    monkeypatch.setattr('shared_chess.ydb_repository.YdbRepository', connect)
+    monkeypatch.setattr(repo, 'atomic', transact)
+    reply = shared_alice_serverless.handler(event, context)
+    assert reply['user_state_update']['game_ref']['revision'] == 2
+    assert runtime.services()[1].current(owner)['history_san'] == ['e4', 'e5']
+    monkeypatch.setattr(repo, 'atomic', atomic)
+    assert shared_alice_serverless.handler(event, context) == reply
+    assert len(engines) == 1
+    assert commands.read_text().count('go movetime') == 1
+
+
+@pytest.mark.parametrize('case', ['book', 'repeat', 'duplicate', 'illegal', 'help', 'closed', 'legacy'])
+def test_no_speculative_launch_for_other_requests(voice_move, uci, monkeypatch, case):
+    event, context, _, _ = voice_move
+    if case == 'book':
+        event['state']['user']['game_state']['board_state'] = chess.STARTING_FEN
+    if case == 'repeat':
+        event['request']['nlu']['intents']['YANDEX.REPEAT'] = {}
+    if case == 'duplicate':
+        event['state']['session'] = {'last_message_id': 0, 'previous_response': {'text': 'Дубль'}}
+    if case == 'illegal':
+        event['request']['nlu']['intents']['CHESS_MOVE']['slots']['rank_to']['value'] = '6'
+    if case == 'help':
+        event['request'] = {'command': 'помощь', 'nlu': {'intents': {'YANDEX.HELP': {}}}}
+    if case == 'closed':
+        monkeypatch.setenv('VOICE_CLOSED_PILOT', '1')
+    if case == 'legacy':
+        monkeypatch.setenv('SHARED_DIALOGS_ALLOWED_OWNER', 'different')
+        monkeypatch.setattr('alice_serverless.handler', lambda *_: {'legacy': True})
+    launch = Mock(side_effect=AssertionError('Не нужен запуск'))
+    monkeypatch.setattr(pilot_engine, '_launch', launch)
+    shared_alice_serverless.handler(event, context)
+    launch.assert_not_called()
+
+
+def test_failed_connection_discards_late_start_without_waiting(voice_move, uci, monkeypatch):
+    event, context, _, _ = voice_move
+    ready = Future()
+    launch = Mock(return_value=ready)
+    monkeypatch.setattr(pilot_engine, '_launch', launch)
+    monkeypatch.setattr('shared_chess.ydb_repository.YdbRepository', Mock(side_effect=TimeoutError()))
+    reply = shared_alice_serverless.handler(event, context)
+    assert reply['user_state_update'] == event['state']['user']
+    launch.assert_called_once()
+    engine = Mock(returncode=Future())
+    ready.set_result(engine)
+    engine.play.assert_not_called()
+    engine.close.assert_called_once()
+    engine.returncode.set_result(-9)
+
+
+def test_slow_storage_cannot_extend_start_deadline_or_spend_commit_reserve(monkeypatch):
+    pilot = PilotEngine()
+    ready = Future()
+    monkeypatch.setattr(pilot_engine, '_launch', Mock(return_value=ready))
+    with budget(2.5), pilot.prepare(lambda: True), budget(0.45), pytest.raises(TimeoutError):
+        pilot(chess.Board(), 1)
+    engine = Mock(returncode=Future())
+    ready.set_result(engine)
+    engine.close.assert_called_once()
+    engine.returncode.set_result(-9)
+    pilot.close()
+
+
+def test_stale_snapshot_does_not_override_book_or_keep_unused_engine(voice_move, uci, monkeypatch):
+    event, context, owner, _ = voice_move
+    _, service, _ = runtime.services()
+    # В БД уже есть начальная позиция, а подсказка Диалогов вне книги.
+    service.import_legacy(owner, SharedGameState().legacy_snapshot())
+    engine = Mock(returncode=Future())
+    engine.close.side_effect = lambda: engine.returncode.set_result(0)
+    ready = Future()
+    ready.set_result(engine)
+    launch = Mock(return_value=ready)
+    monkeypatch.setattr(pilot_engine, '_launch', launch)
+    reply = shared_alice_serverless.handler(event, context)
+    assert reply['user_state_update']['game_ref']['revision'] == 2
+    assert len(service.current(owner)['history_san']) == 2
+    launch.assert_called_once()
+    engine.play.assert_not_called()
+    engine.close.assert_called_once()

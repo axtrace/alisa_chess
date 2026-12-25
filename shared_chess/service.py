@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from game import Game
 from game_state import GameState
 from metrics import emit_counter, emit_histogram
-from shared_chess.deadline import remaining
+from shared_chess.deadline import COMMIT_RESERVE, MIN_SEARCH, UCI_OVERHEAD, remaining
 from shared_chess.moves import extract_move
 from shared_chess.repository import encode
 from shared_chess.retention import remember
@@ -44,13 +44,6 @@ MESSAGES = {
     'ENGINE_ERROR': 'Движок временно недоступен. Позиция сохранена.',
     'INVALID_SETTINGS': 'Проверьте цвет и уровень сложности от 1 до 20.',
 }
-
-
-# python-chess прибавляет timeout к limit.time. Сначала защищаем запись
-# ответа, затем оставляем запас на обмен с движком и короткий поиск.
-COMMIT_RESERVE = 0.35
-UCI_OVERHEAD = 0.10
-MIN_SEARCH = 0.05
 
 
 def stockfish_move(board, level):

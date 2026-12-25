@@ -2,6 +2,7 @@
 
 import logging
 import os
+from contextlib import nullcontext
 from functools import lru_cache
 from importlib import import_module
 
@@ -17,6 +18,19 @@ def _voice_ydb():
         and os.environ.get('SHARED_ALICE_AUTH') == 'dialogs_iam'
         and os.environ.get('VOICE_CLOSED_PILOT') != '1'
     )
+
+
+def _pilot_engine_enabled():
+    prefix = 'prod_chess_' if 'VOICE_YDB_PERCENT' in os.environ else 'test_chess_'
+    return _voice_ydb() and os.environ.get('YDB_TABLE_PREFIX') == prefix
+
+
+def prepare_voice_move(snapshot, request):
+    if not snapshot or not _pilot_engine_enabled():
+        return nullcontext()
+    from shared_chess.openings import needs_stockfish, pilot_stockfish
+
+    return pilot_stockfish.prepare(lambda: needs_stockfish(snapshot, request))
 
 
 def preload_pilot_modules():
@@ -62,8 +76,7 @@ def services():
     from shared_chess.service import GameService
 
     # В production-ydb сюда попадают только допущенные обработчиком игроки.
-    prefix = 'prod_chess_' if 'VOICE_YDB_PERCENT' in os.environ else 'test_chess_'
-    if _voice_ydb() and os.environ.get('YDB_TABLE_PREFIX') == prefix:
+    if _pilot_engine_enabled():
         from shared_chess.openings import opening_or_stockfish
 
         return repository, GameService(repository, engine=opening_or_stockfish), DeviceAuth(repository)

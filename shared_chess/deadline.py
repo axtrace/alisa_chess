@@ -4,6 +4,11 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+# Сначала защищаем запись ответа, затем оставляем время на UCI и короткий поиск.
+COMMIT_RESERVE = 0.35
+UCI_OVERHEAD = 0.10
+MIN_SEARCH = 0.05
+
 _deadline = ContextVar('chess_deadline', default=None)
 
 
