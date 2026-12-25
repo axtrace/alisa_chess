@@ -20,12 +20,29 @@ COLD_LIMIT = 2.7  # Оставляем 300 мс на запуск среды и 
 
 
 def handler(event, context):
-    seconds = min(HANDLER_LIMIT, COLD_LIMIT - next(_init_cost, 0.0))
+    preload = next(_init_cost, 0.0)
+    seconds = min(HANDLER_LIMIT, COLD_LIMIT - preload)
+    if 'engine_probe' in event:
+        if not (
+            getattr(context, 'function_name', None) == 'd4e8q2rnrsp61kcn3n2c'
+            and os.environ.get('SHARED_ALICE_AUTH') == 'dialogs_iam'
+            and os.environ.get('SHARED_GAMES_ENABLED', '').lower() == 'true'
+            and os.environ.get('CHESS_STORAGE') == 'ydb'
+            and os.environ.get('YDB_DATABASE', '').endswith('/etnkf4jq5020ksn7e0go')
+            and os.environ.get('YDB_TABLE_PREFIX') == 'test_chess_'
+            and 'VOICE_YDB_PERCENT' not in os.environ
+            and os.environ.get('VOICE_CLOSED_PILOT') != '1'
+        ):
+            raise ValueError('Not testing')
+        from scripts.engine_probe import measure
+
+        with budget(seconds):
+            return measure(event, context, _handle, preload)
     with budget(seconds), measure_skill_request('voice-ydb' if 'VOICE_YDB_PERCENT' in os.environ else 'pilot'):
         return _handle(event, context)
 
 
-def _handle(event, context):
+def _handle(event, context, *, probe=None):
     user = player_state(event)
     enabled = os.environ.get('SHARED_GAMES_ENABLED', '').lower() == 'true'
     # Existing users stay on the current handler until explicitly enabled and linked.
@@ -99,7 +116,9 @@ def _handle(event, context):
             raise ValueError('Unknown shared skill authorization mode')
         from shared_chess.runtime import prepare_voice_move, services
 
-        snapshot = None if repeats or duplicate else user.get('game_state')
+        if probe:
+            owner = 'benchmark:' + session['session_id']
+        snapshot = None if repeats or duplicate or probe == 'control' else user.get('game_state')
         with prepare_voice_move(snapshot, request):
             _, service, auth = services()
             from shared_chess.alice import SharedAlice
