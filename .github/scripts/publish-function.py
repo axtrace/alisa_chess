@@ -7,7 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 
-ROLLOUT_STAGES = ('owner', '1', '5', '25', '35', '100')
+ROLLOUT_STAGES = ('owner', '1', '5', '25', '35', '50', '100')
 
 # Function ID, entrypoint, memory (GiB), timeout and named tag.
 TARGETS = {
