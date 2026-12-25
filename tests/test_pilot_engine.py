@@ -56,16 +56,16 @@ def uci(tmp_path, monkeypatch):
     engines = []
     failures = []
 
-    def launch(command, **kwargs):
+    def launch(cls, command, **kwargs):
         if engines:
             assert engines[-1].returncode.done(), 'Два живых процесса одновременно'
         mode = failures.pop(0) if failures else 'ok'
         args = [sys.executable, str(script), str(commands), mode]
-        engine = chess.engine.SimpleEngine.popen(chess.engine.UciProtocol, args, **kwargs)
+        engine = cls.popen(chess.engine.UciProtocol, args, **kwargs)
         engines.append(engine)
         return engine
 
-    monkeypatch.setattr(chess.engine.SimpleEngine, 'popen_uci', launch)
+    monkeypatch.setattr(chess.engine.SimpleEngine, 'popen_uci', classmethod(launch))
     pilot = PilotEngine()
     try:
         yield pilot, engines, failures, commands
@@ -196,17 +196,21 @@ def test_uci_overlaps_connection_and_import_but_search_waits_for_reservation(voi
         monkeypatch.setenv('VOICE_YDB_PERCENT', '50')
         monkeypatch.setenv('VOICE_YDB_OWNER', owner)
         monkeypatch.setenv('YDB_TABLE_PREFIX', 'prod_chess_')
-    starting, imported = Event(), Event()
-    launch = chess.engine.SimpleEngine.popen_uci
+    process_created, imported = Event(), Event()
+    init_engine = chess.engine.SimpleEngine.__init__
+    initialize = chess.engine.UciProtocol.initialize
     atomic = repo.atomic
 
-    def start(*args, **kwargs):
-        starting.set()
+    def on_spawn(self, *args, **kwargs):
+        init_engine(self, *args, **kwargs)
+        process_created.set()
+
+    async def start(self):
         assert imported.wait(1), 'Запуск должен идти параллельно с импортом'
-        return launch(*args, **kwargs)
+        await initialize(self)
 
     def connect(*args, **kwargs):
-        assert starting.wait(1), 'Подключение не должно предшествовать запуску UCI'
+        assert process_created.is_set(), 'Канал gRPC нельзя создавать одновременно с fork'
         return repo
 
     def transact(operation):
@@ -217,7 +221,8 @@ def test_uci_overlaps_connection_and_import_but_search_waits_for_reservation(voi
             assert not commands.exists() or 'go movetime' not in commands.read_text()
         return result
 
-    monkeypatch.setattr(chess.engine.SimpleEngine, 'popen_uci', start)
+    monkeypatch.setattr(chess.engine.SimpleEngine, '__init__', on_spawn)
+    monkeypatch.setattr(chess.engine.UciProtocol, 'initialize', start)
     monkeypatch.setattr('shared_chess.ydb_repository.YdbRepository', connect)
     monkeypatch.setattr(repo, 'atomic', transact)
     reply = shared_alice_serverless.handler(event, context)
@@ -253,11 +258,20 @@ def test_no_speculative_launch_for_other_requests(voice_move, uci, monkeypatch, 
     launch.assert_not_called()
 
 
+def pending_start(monkeypatch, ready):
+    def launch(timeout, spawned):
+        spawned.set()
+        return ready
+
+    mocked = Mock(side_effect=launch)
+    monkeypatch.setattr(pilot_engine, '_launch', mocked)
+    return mocked
+
+
 def test_failed_connection_discards_late_start_without_waiting(voice_move, uci, monkeypatch):
     event, context, _, _ = voice_move
     ready = Future()
-    launch = Mock(return_value=ready)
-    monkeypatch.setattr(pilot_engine, '_launch', launch)
+    launch = pending_start(monkeypatch, ready)
     monkeypatch.setattr('shared_chess.ydb_repository.YdbRepository', Mock(side_effect=TimeoutError()))
     reply = shared_alice_serverless.handler(event, context)
     assert reply['user_state_update'] == event['state']['user']
@@ -269,10 +283,26 @@ def test_failed_connection_discards_late_start_without_waiting(voice_move, uci, 
     engine.returncode.set_result(-9)
 
 
+def test_stalled_spawn_does_not_open_grpc_and_late_process_is_closed(voice_move, monkeypatch):
+    event, context, _, _ = voice_move
+    ready = Future()
+    monkeypatch.setattr(pilot_engine, '_launch', Mock(return_value=ready))
+    connect = Mock()
+    monkeypatch.setattr('shared_chess.ydb_repository.YdbRepository', connect)
+    with budget(0.65):
+        reply = shared_alice_serverless.handler(event, context)
+    connect.assert_not_called()
+    assert reply['user_state_update'] == event['state']['user']
+    engine = Mock(returncode=Future())
+    ready.set_result(engine)
+    engine.close.assert_called_once()
+    engine.returncode.set_result(-9)
+
+
 def test_slow_storage_cannot_extend_start_deadline_or_spend_commit_reserve(monkeypatch):
     pilot = PilotEngine()
     ready = Future()
-    monkeypatch.setattr(pilot_engine, '_launch', Mock(return_value=ready))
+    pending_start(monkeypatch, ready)
     with budget(2.5), pilot.prepare(lambda: True), budget(0.45), pytest.raises(TimeoutError):
         pilot(chess.Board(), 1)
     engine = Mock(returncode=Future())
