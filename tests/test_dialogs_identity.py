@@ -37,6 +37,29 @@ def native(monkeypatch, tmp_path):
     return event, context, owner, service, auth
 
 
+@pytest.mark.parametrize('mode', ['control', 'parallel'])
+def test_probe_isolated_after_authorization(native, monkeypatch, mode):
+    event, context, owner, service, _ = native
+    context.function_name = 'd4e8q2rnrsp61kcn3n2c'
+    monkeypatch.setenv('SHARED_DIALOGS_FUNCTION_ID', context.function_name)
+    monkeypatch.setenv('YDB_TABLE_PREFIX', 'test_chess_')
+    monkeypatch.setenv('YDB_DATABASE', '/test/etnkf4jq5020ksn7e0go')
+    monkeypatch.setenv('CHESS_STORAGE', 'ydb')
+    monkeypatch.setattr('shared_chess.openings.needs_stockfish', lambda *_: False)
+    event['session']['session_id'] = '09db1cdd-95e3-48d3-955a-3ede4c4a9229'
+    event['engine_probe'] = mode
+    stats = shared_alice_serverless.handler(event, context)
+    assert stats['revision'] == 2
+    assert len(service.current('benchmark:' + event['session']['session_id'])['history_san']) == 2
+    assert service.current(owner)['game_id'] is None
+    with pytest.raises(ValueError, match='Not enrolled'):
+        monkeypatch.setenv('SHARED_DIALOGS_ALLOWED_OWNER', 'different')
+        shared_alice_serverless.handler(event, context)
+    with pytest.raises(ValueError, match='Not testing'):
+        monkeypatch.setenv('VOICE_YDB_PERCENT', '50')
+        shared_alice_serverless.handler(event, context)
+
+
 def test_native_account_is_stable_across_apps_and_namespaced(native, monkeypatch):
     event, context, owner, _, _ = native
     other = copy.deepcopy(event)
