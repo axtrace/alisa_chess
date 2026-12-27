@@ -1,11 +1,16 @@
 """YDB Query API: только короткие Serializable RW транзакции, без движка."""
 
 import json
+import logging
 import re
+import time
 
 from metrics import emit_counter, measure_duration
-from shared_chess.deadline import remaining
+from shared_chess.deadline import COMMIT_RESERVE, can_retry_ydb, remaining, seconds_left, take_ydb_retry
 from shared_chess.repository import TABLES, encode
+
+FIRST_RPC_LIMIT = 0.8
+logger = logging.getLogger(__name__)
 
 
 class YdbRepository:
@@ -38,28 +43,63 @@ class YdbRepository:
             )
 
     def atomic(self, operation):
-        def run(session):
-            remaining()
-            with session.transaction(self.ydb.QuerySerializableReadWrite()) as tx:
-                transaction = YdbTransaction(tx, self.prefix, self.ydb)
-                result = operation(transaction)
-                transaction.commit()
-                return result
+        safe = getattr(operation, 'replay_safe', False) is True
+        tags = {'operation': operation.__name__ if safe else 'other', 'recovery': 'none'}
+        attempts = 0
+        phase_started = time.monotonic()
+
+        def timeout(phase, limit=3.0):
+            nonlocal phase_started
+            phase_started = time.monotonic()
+            tags['phase'] = phase
+            seconds = remaining()
+            if safe and attempts == 1 and can_retry_ydb() and seconds >= FIRST_RPC_LIMIT + COMMIT_RESERVE:
+                return min(limit, FIRST_RPC_LIMIT)
+            return min(limit, seconds)
+
+        def run():
+            nonlocal attempts
+            attempts += 1
+            tags['attempts'] = str(attempts)
+            # Пересчитываем остаток и для внутреннего повтора SDK после backoff.
+            with self.pool.checkout(timeout=timeout('acquire', 1.0)) as session:
+                with session.transaction(self.ydb.QuerySerializableReadWrite()) as tx:
+                    transaction = YdbTransaction(tx, self.prefix, self.ydb, timeout)
+                    result = operation(transaction)
+                    transaction.commit()
+                    return result
 
         try:
-            with measure_duration('skill.ydb.transaction_ms'):
-                return self.pool.retry_operation_sync(
-                    run,
-                    retry_settings=self.ydb.RetrySettings(
-                        max_retries=2,
-                        max_session_acquire_timeout=remaining(1.0),
-                        get_session_client_timeout=remaining(1.0),
-                        fast_backoff_settings=self.ydb.BackoffSettings(ceiling=2, slot_duration=0.01),
-                        slow_backoff_settings=self.ydb.BackoffSettings(ceiling=2, slot_duration=0.02),
-                    ),
+            with measure_duration('skill.ydb.transaction_ms', tags):
+                settings = self.ydb.RetrySettings(
+                    max_retries=2,
+                    fast_backoff_settings=self.ydb.BackoffSettings(ceiling=2, slot_duration=0.01),
+                    slow_backoff_settings=self.ydb.BackoffSettings(ceiling=2, slot_duration=0.02),
                 )
+                try:
+                    return self.ydb.retry_operation_sync(run, retry_settings=settings)
+                except self.ydb.issues.DeadlineExceed:
+                    tags['timeout_phase'] = tags['phase']
+                    left = seconds_left()
+                    logger.warning(
+                        'YDB deadline',
+                        extra={
+                            **tags,
+                            'phase_ms': round((time.monotonic() - phase_started) * 1000),
+                            'remaining_ms': round(left * 1000) if left is not None else None,
+                        },
+                    )
+                    if not safe or attempts != 1 or not take_ydb_retry():
+                        tags['recovery'] = 'skipped'
+                        raise
+                    # Оба контекста закрыты. Повторяем всю транзакцию без нового
+                    # цикла повторов SDK, на актуальных данных и без запуска движка.
+                    tags['recovery'] = 'failed'
+                    result = run()
+                    tags['recovery'] = 'ok'
+                    return result
         except Exception as error:
-            emit_counter('skill.ydb.error', tags={'kind': type(error).__name__})
+            emit_counter('skill.ydb.error', tags={**tags, 'kind': type(error).__name__})
             raise
 
     def close(self):
@@ -68,8 +108,9 @@ class YdbRepository:
 
 
 class YdbTransaction:
-    def __init__(self, tx, prefix, ydb):
+    def __init__(self, tx, prefix, ydb, timeout):
         self.tx, self.prefix, self.ydb = tx, prefix, ydb
+        self.timeout = timeout
         self.cache = {}
         self.writes = {}
 
@@ -93,7 +134,9 @@ class YdbTransaction:
             )
         query = ' '.join(declarations) + ' ' + ' UNION ALL '.join(selects) + ';'
         with self.tx.execute(
-            query, self._parameters(**params), settings=self.ydb.BaseRequestSettings().with_timeout(remaining())
+            query,
+            self._parameters(**params),
+            settings=self.ydb.BaseRequestSettings().with_timeout(self.timeout('read')),
         ) as stream:
             found = {row.idx: row.payload for result in stream for row in result.rows}
         for i, identity in enumerate(missing):
@@ -137,7 +180,6 @@ class YdbTransaction:
                     f'VALUES ($owner_{index},$key_{index},$payload_{index});'
                 )
         query = ' '.join(declarations + statements) or 'SELECT 1;'
-        with self.tx.execute(
-            query, parameters, commit_tx=True, settings=self.ydb.BaseRequestSettings().with_timeout(remaining())
-        ) as stream:
+        settings = self.ydb.BaseRequestSettings().with_timeout(self.timeout('write' if self.writes else 'finish_read'))
+        with self.tx.execute(query, parameters, commit_tx=True, settings=settings) as stream:
             list(stream)

@@ -21,7 +21,10 @@ COLD_LIMIT = 2.7  # Оставляем 300 мс на запуск среды и 
 
 def handler(event, context):
     seconds = min(HANDLER_LIMIT, COLD_LIMIT - next(_init_cost, 0.0))
-    with budget(seconds), measure_skill_request('voice-ydb' if 'VOICE_YDB_PERCENT' in os.environ else 'pilot'):
+    with (
+        budget(seconds, retry_ydb=True),
+        measure_skill_request('voice-ydb' if 'VOICE_YDB_PERCENT' in os.environ else 'pilot'),
+    ):
         return _handle(event, context)
 
 

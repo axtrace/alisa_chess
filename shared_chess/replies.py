@@ -2,7 +2,7 @@
 
 import hashlib
 
-from shared_chess.repository import encode
+from shared_chess.repository import encode, replay_safe
 
 
 def reply_key(context, reply_id):
@@ -45,7 +45,12 @@ def resolve_reply(repository, owner, context, previous):
     if previous.get('version') == 1 and previous.get('kind') == 'inline':
         return previous['response']
     if previous.get('version') == 1 and previous.get('kind') == 'ydb_ref':
-        row = repository.atomic(lambda tx: tx.get('replies', owner, reply_key(context, previous['reply_id'])))
+
+        @replay_safe
+        def read_reply(tx):
+            return tx.get('replies', owner, reply_key(context, previous['reply_id']))
+
+        row = repository.atomic(read_reply)
         if not row:
             from shared_chess.service import ServiceError
 
