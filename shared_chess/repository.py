@@ -8,6 +8,12 @@ from pathlib import Path
 TABLES = ('players', 'games', 'commands', 'replies', 'device_sessions', 'pairings', 'request_guards')
 
 
+def replay_safe(operation):
+    """Операцию можно повторить целиком даже при неизвестном результате commit."""
+    operation.replay_safe = True
+    return operation
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
 

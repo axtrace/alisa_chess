@@ -13,7 +13,7 @@ from game_state import GameState
 from metrics import emit_counter, emit_histogram
 from shared_chess.deadline import COMMIT_RESERVE, MIN_SEARCH, UCI_OVERHEAD, remaining
 from shared_chess.moves import extract_move
-from shared_chess.repository import encode
+from shared_chess.repository import encode, replay_safe
 from shared_chess.retention import remember
 from shared_chess.state import SharedGameState
 
@@ -135,6 +135,7 @@ class GameService:
     def voice_input(self, owner, operation_id):
         """Читаем команду и позицию из одного снимка до проверки ревизий."""
 
+        @replay_safe
         def read(tx):
             tx.prefetch(owner, [('commands', operation_id), ('players', '')])
             entry = tx.get('commands', owner, operation_id)
@@ -175,6 +176,7 @@ class GameService:
         digest = hashlib.sha256(encode(command).encode()).hexdigest()
         # Generated outside retriable callbacks, so retries keep the same identity.
         new_game_id = str(uuid.uuid4())
+        reservation_id = uuid.uuid4().hex
         keys = [('commands', operation_id), ('players', '')]
         if command['game_id']:
             keys.append(('games', command['game_id']))
@@ -185,6 +187,7 @@ class GameService:
             # Доставляем сохранённую реплику, но не откатываем состояние более новой партии.
             return {**result, 'voice': self._voice_snapshot(tx, owner, self._snapshot(tx, owner))}
 
+        @replay_safe
         def reserve(tx):
             tx.prefetch(owner, [*keys, ('request_guards', operation_id)])
             now = self.clock()
@@ -220,6 +223,19 @@ class GameService:
                         'STALE_REVISION', 'Позиция изменилась на другом устройстве. Скажите «покажи доску».'
                     )
             locked = player.get('operation')
+            # Потерян ответ на наш commit. Другой вызов с тем же message_id
+            # получит свой reservation_id и не начнёт второй расчёт.
+            if (
+                locked == operation_id
+                and saved
+                and saved.get('reservation_id') == reservation_id
+                and saved['attempt'] == player.get('attempt')
+                and player['lease_until'] > now
+                and same_game
+                and not stale_position
+                and not stale_dialog
+            ):
+                return {'entry': saved, 'game': game, 'dialog': self._dialog(player, game)}
             if locked and (player['lease_until'] > now or (recovering and locked != operation_id)):
                 return {
                     'result': {
@@ -247,6 +263,7 @@ class GameService:
                 'digest': digest,
                 'status': 'RUNNING',
                 'attempt': attempt,
+                'reservation_id': reservation_id,
                 'lease_until': lease,
                 'new_game_id': (saved or {}).get('new_game_id', new_game_id),
                 'reply_context': (saved or {}).get('reply_context', reply_context),
@@ -305,6 +322,7 @@ class GameService:
         except Exception:
             code, state = 'ENGINE_ERROR', before_state
 
+        @replay_safe
         def commit(tx):
             tx.prefetch(owner, keys)
             now = self.clock()
@@ -368,6 +386,7 @@ class GameService:
                 from shared_chess.replies import save_reply_in_transaction
 
                 result['alice_reply'] = save_reply_in_transaction(tx, owner, context, result, state, response)
+            live.pop('reservation_id', None)
             live.update(status='DONE', result=result)
             tx.put('commands', owner, operation_id, live)
             remember(tx, owner, player, operation_id)
@@ -448,6 +467,7 @@ class GameService:
             current = self._snapshot(tx, owner)
             return self._voice_snapshot(tx, owner, current) if include_voice else current
 
+        @replay_safe
         def migrate(tx):
             player = tx.get('players', owner)
             if player:
