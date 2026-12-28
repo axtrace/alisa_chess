@@ -2,6 +2,7 @@ import logging
 
 import texts
 from move_extractor import MoveExtractor
+from position_query import turn_prompt
 from skill_state import SkillState
 
 from .base_handler import BaseHandler
@@ -26,22 +27,10 @@ class WaitingColorHandler(BaseHandler):
         self.game.set_user_color(user_color)
         self.game.set_skill_state(SkillState.WAITING_MOVE)
 
-        # Если пользователь играет черными, делаем первый ход
-        if user_color == 'BLACK':
-            comp_color = self.game.get_comp_color()
-            comp_move = self.game.comp_move()
-            text, text_tts = self.prep_text_to_say(
-                comp_move=comp_move,
-                prev_turn=comp_color,
-                text_to_show=self.game.get_board() + texts.first_move_prompt_text,
-                text_to_say=texts.first_move_prompt_text,
-            )
-            return self.say(text, tts=text_tts)
-
-        text, text_tts = self.prep_text_to_say(
-            comp_move='',
-            prev_turn='',
-            text_to_show=self.game.get_board() + texts.first_move_prompt_text,
-            text_to_say=texts.first_move_prompt_text,
-        )
-        return self.say(text, tts=text_tts)
+        opening = self.game.comp_move() if user_color == 'BLACK' else ''
+        prompt = turn_prompt(user_color, self.game.board) + ' ' + texts.first_move_prompt_text.strip()
+        text = tts = prompt
+        if opening:
+            text = f'Я начинаю {opening}.\n{prompt}'
+            tts = f'Я начинаю {self.speaker.say_move(opening)}.\n{prompt}'
+        return self.say(self.game.get_board() + '\n' + text, tts=tts)

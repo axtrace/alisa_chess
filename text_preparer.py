@@ -1,4 +1,7 @@
 import logging
+import re
+
+import chess
 
 import texts
 from speaker import Speaker
@@ -41,15 +44,67 @@ class TextPreparer:
         text_tts = self.speaker.say_move(last_move)
         return text, text_tts
 
-    def say_not_legal_move(self, user_move='', text_to_show='', text_to_say=''):
+    def move_summary(self, user_move, comp_move, user_color):
+        color = 'чёрными' if user_color == 'BLACK' else 'белыми'
+        played = self.speaker.say_move(user_move)
+        reply = self.speaker.say_move(comp_move)
+        return f'Вы сходили {played}.\nЯ отвечаю {reply}.\nВаш ход {color}.'
 
-        text = text_to_show if text_to_show else ''
-        text_tts = text_to_say if text_to_say else ''
-        if user_move:
-            text += texts.not_legal_move.format(user_move)
-            user_move_tts = self.speaker.say_move(user_move)
-            text_tts += texts.not_legal_move.format(user_move_tts)
-        return text, text_tts
+    def say_not_legal_move(self, user_move='', text_to_show='', text_to_say='', *, board=None, last_move=''):
+        if not user_move:
+            return text_to_show, text_to_say
+        move = user_move.removeprefix('p').removeprefix('P')
+        reason = self._illegal_reason(board, move)
+        text = texts.not_legal_move.strip().format(move, reason)
+        tts = re.sub(r'[a-h][1-8]', lambda m: self.speaker.say_move(m[0]), reason)
+        tts = texts.not_legal_move.strip().format(self.speaker.say_move(move), tts)
+        if last_move:
+            text += f' Мой последний ход — {last_move}.'
+            tts += f' Мой последний ход — {self.speaker.say_move(last_move)}.'
+        return text_to_show + text, text_to_say + tts
+
+    @staticmethod
+    def _illegal_reason(board, move):
+        # Объясняем только то, что можно проверить по текущей позиции.
+        if board is None:
+            return 'Попробуйте другой ход.'
+        match = re.fullmatch(r'([KQRBN]?)([a-h][1-8])?([a-h][1-8])', move)
+        if match:
+            piece, origin, target = match.groups()
+            dest = chess.parse_square(target)
+            occupant = board.piece_at(dest)
+            if occupant and occupant.color == board.turn:
+                if not piece and occupant.piece_type == chess.PAWN:
+                    return f'Ваша пешка уже стоит на {target}.'
+                return f'На {target} стоит ваша фигура.'
+            source = chess.parse_square(origin) if origin else None
+            if source is not None:
+                if not board.piece_at(source):
+                    return f'На {origin} нет фигуры.'
+                if board.color_at(source) != board.turn:
+                    return f'На {origin} стоит фигура соперника.'
+            for candidate in board.generate_pseudo_legal_moves(to_mask=chess.BB_SQUARES[dest]):
+                if source is not None and candidate.from_square != source:
+                    continue
+                symbol = chess.piece_symbol(board.piece_type_at(candidate.from_square)).upper()
+                if symbol == (piece or 'P') and board.is_into_check(candidate):
+                    return 'После этого хода ваш король окажется под шахом.'
+            if not piece and not origin and not occupant and dest != board.ep_square:
+                step = 8 if board.turn == chess.WHITE else -8
+                pawns = board.pieces(chess.PAWN, board.turn)
+                behind = dest - step
+                if behind not in range(64) or behind not in pawns:
+                    start = dest - 2 * step
+                    home_rank = 1 if board.turn == chess.WHITE else 6
+                    if start not in range(64) or chess.square_rank(start) != home_rank or start not in pawns:
+                        return f'Ни одна ваша пешка не может дойти до {target} за один ход.'
+                    if board.piece_at(behind):
+                        return f'Пешке мешает фигура на {chess.square_name(behind)}.'
+            if occupant and not piece and not origin and not (board.attackers(board.turn, dest) & board.pawns):
+                return 'Пешка берёт фигуры только по диагонали. Ни одна ваша пешка не атакует эту клетку.'
+        if board.is_check():
+            return 'Вашему королю объявлен шах. Защитите короля.'
+        return 'Попробуйте другой ход.'
 
     @staticmethod
     def say_choose_color():

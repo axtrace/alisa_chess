@@ -816,7 +816,9 @@ def test_voice_recognition_metadata_and_conflict(core, route, monkeypatch):
     assert alice.handle(retry, 'owner')['response'] == first['response']
     events = []
     monkeypatch.setattr('shared_chess.alice.emit_counter', lambda name, tags: events.append((name, tags)))
-    changed = alice.handle(alice_event(0, 'мы за белых или за черных', user, state), 'owner')
+    # Вопрос о цвете теперь читается через журнал. Для резервирования нужен другой ход.
+    command = 'd2d4' if route == 'reserve' else 'мы за белых или за черных'
+    changed = alice.handle(alice_event(0, command, user, state), 'owner')
     assert events == [('skill.voice.message_conflict', {'source': route})]
     answer = changed['response']
     assert 'Вы играете белыми. Последний ход' in answer['text']

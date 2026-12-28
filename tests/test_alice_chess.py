@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
+import chess
+
 from alice_chess import AliceChess
 from game import Game
 
@@ -76,6 +78,9 @@ class TestAliceChess(unittest.TestCase):
         mock_game_instance = MagicMock()
         mock_game_instance.get_skill_state.return_value = 'WAITING_MOVE'
         mock_game_instance.is_valid_move.return_value = False
+        mock_game_instance.board = chess.Board()
+        mock_game_instance.get_last_move.return_value = ''
+        mock_game_instance.get_user_color.return_value = 'WHITE'
         mock_game.return_value = mock_game_instance
 
         alice = AliceChess()
@@ -230,7 +235,7 @@ class TestAliceChess(unittest.TestCase):
 
         # Проверяем, что ответ содержит сообщение о продолжении игры
         self.assertIn('Продолжим нашу игру', response['text'])
-        self.assertIn('Ваш ход', response['text'])
+        self.assertIn('Вы играете белыми. Мой ход.', response['text'])
 
     def test_new_session_without_saved_state(self):
         """Тест обработки новой сессии без сохраненного состояния."""
