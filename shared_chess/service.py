@@ -16,6 +16,7 @@ from shared_chess.moves import extract_move
 from shared_chess.repository import encode, replay_safe
 from shared_chess.retention import remember
 from shared_chess.state import SharedGameState
+from shared_chess.voice_request import matches_entry
 
 
 class Command(BaseModel):
@@ -194,7 +195,7 @@ class GameService:
             saved = tx.get('commands', owner, operation_id)
             if saved and from_voice_ref:
                 # После потери ответа Диалоги могут прислать другую ревизию с тем же message_id.
-                if saved.get('reply_context', {}).get('input_hash') != reply_context['input_hash']:
+                if not matches_entry(saved, command['payload']['request']):
                     raise ServiceError('IDEMPOTENCY_KEY_REUSED', 'Номер сообщения уже использован для другого запроса.')
                 if saved['status'] != 'DONE' and saved['digest'] != digest:
                     return {'resume': saved}

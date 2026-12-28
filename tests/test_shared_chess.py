@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 import threading
 import uuid
@@ -311,7 +312,8 @@ def test_voice_retry_with_updated_reference_replays_without_rolling_back_device(
     assert replay['response'] == first['response']
     assert replay['user_state_update']['game_ref']['game_id'] == current['game_id']
     changed = alice.handle(alice_event(1, 'd2d4', updated), 'owner')
-    assert 'Номер сообщения' in changed['response']['text']
+    assert changed['response']['text'] == 'Команду не выполнила. Вы играете белыми. Ваш ход.'
+    assert changed['user_state_update']['game_ref']['game_id'] == service.current('owner')['game_id']
     assert service.current('owner') == current
     assert len(calls) == 1
 
@@ -475,7 +477,8 @@ def test_alice_lost_state_replays_original_after_new_game(core):
     assert replay['response'] == first['response']
     assert replay['user_state_update']['game_ref']['game_id'] == service.current('owner')['game_id']
     changed = alice.handle(alice_event(0, 'd2d4'), 'owner')
-    assert 'Номер сообщения' in changed['response']['text']
+    assert changed['response']['text'] == 'Команду не выполнила. Вы играете белыми. Ваш ход.'
+    assert changed['user_state_update']['game_ref']['game_id'] == service.current('owner')['game_id']
 
 
 def test_alice_stale_confirmation_cannot_resign_new_position(core):
@@ -793,3 +796,123 @@ def test_voice_imported_undo_restores_previous_computer_move(core):
     assert service.current('owner')['fen'] == before
     assert service.current('owner')['last_move'] == 'e5'
     assert not service.current('owner')['can_undo']
+
+
+@pytest.mark.parametrize('route', ['session', 'journal', 'reserve'])
+def test_voice_recognition_metadata_and_conflict(core, route, monkeypatch):
+    _, service, auth, calls = core
+    start(service)
+    alice = SharedAlice(service, auth)
+    original = alice_event(0, 'e2e4')
+    original['request']['original_utterance'] = 'Е два Е четыре'
+    first = alice.handle(original, 'owner')
+    position = service.current('owner')
+    assert position['revision'] == 2
+    user = first['user_state_update'] if route != 'journal' else {}
+    state = first['session_state'] if route == 'session' else {}
+    retry = alice_event(0, 'e2e4', user, state)
+    retry['request'].update(original_utterance='Е два Е четыре!', markup={'dangerous_context': False})
+    retry['request']['nlu']['entities'] = [{'type': 'YANDEX.NUMBER', 'value': 4}]
+    assert alice.handle(retry, 'owner')['response'] == first['response']
+    events = []
+    monkeypatch.setattr('shared_chess.alice.emit_counter', lambda name, tags: events.append((name, tags)))
+    changed = alice.handle(alice_event(0, 'мы за белых или за черных', user, state), 'owner')
+    assert events == [('skill.voice.message_conflict', {'source': route})]
+    answer = changed['response']
+    assert 'Вы играете белыми. Последний ход' in answer['text']
+    assert answer['text'].endswith('Ваш ход.')
+    assert answer['tts'] == answer['text']
+    assert not answer['end_session']
+    assert changed['user_state_update'] == first['user_state_update']
+    assert all(len(encode(changed[k]).encode()) <= 1024 for k in ('session_state', 'user_state_update'))
+    repeat = alice_event(1, 'повтори', changed['user_state_update'], changed['session_state'])
+    assert alice.handle(repeat, 'owner')['response'] == answer
+    retry['state']['session'] = changed['session_state']
+    assert alice.handle(retry, 'owner')['response'] == first['response']
+    assert service.current('owner') == position
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('nlu', [{'tokens': ['не', 'ходи']}, {'intents': {'UNDO': {}}}])
+def test_voice_changed_meaning_is_not_a_retry(core, nlu):
+    _, service, auth, calls = core
+    start(service)
+    alice = SharedAlice(service, auth)
+    first = alice.handle(alice_event(0, 'e2e4'), 'owner')
+    event = alice_event(0, 'e2e4', first['user_state_update'], first['session_state'])
+    event['request']['nlu'].update(nlu)
+    assert 'Команду не выполнила' in alice.handle(event, 'owner')['response']['text']
+    assert len(calls) == 1
+
+
+def test_conflict_storage_failure_preserves_state(core, monkeypatch):
+    _, service, auth, calls = core
+    start(service)
+    alice = SharedAlice(service, auth)
+    first = alice.handle(alice_event(0, 'e2e4'), 'owner')
+
+    def offline(owner):
+        raise TimeoutError
+
+    monkeypatch.setattr(service, 'voice_snapshot', offline)
+    changed = alice.handle(alice_event(0, 'd4', first['user_state_update'], first['session_state']), 'owner')
+    assert 'Не удалось проверить позицию' in changed['response']['text']
+    assert not changed['response']['end_session']
+    assert changed['user_state_update'] == first['user_state_update']
+    assert len(calls) == 1
+
+
+def test_voice_legacy_hash_accepts_retry_with_changed_transcript(core):
+    _, service, auth, calls = core
+    start(service)
+    alice = SharedAlice(service, auth)
+    event = alice_event(0, 'e2e4')
+    event['request']['original_utterance'] = 'Е два Е четыре'
+    first = alice.handle(event, 'owner')
+    session = first['session_state']
+    session['request_hash'] = hashlib.sha256(encode(event['request']).encode()).hexdigest()[:32]
+    retry = alice_event(0, 'e2e4', first['user_state_update'], session)
+    replay = alice.handle(retry, 'owner')
+    assert replay['response'] == first['response']
+    assert replay['session_state']['request_hash'].startswith('v2:')
+    assert len(calls) == 1
+
+
+def test_inline_conflict_and_repeat_through_handler(core, monkeypatch):
+    import shared_alice_serverless
+
+    repo, service, auth, calls = core
+    start(service)
+    monkeypatch.setenv('SHARED_GAMES_ENABLED', 'true')
+    monkeypatch.setenv('SHARED_ALICE_AUTH', 'linked_token')
+    monkeypatch.setattr('shared_chess.runtime.services', lambda: (repo, service, auth))
+    monkeypatch.setattr(auth, 'authenticate', lambda *args: {'owner': 'owner'})
+    alice = SharedAlice(service, auth)
+    first = alice.handle(alice_event(0, 'e2e4'), 'owner')
+    user = first['user_state_update']
+    conflict = alice.handle(alice_event(0, 'd4', user, first['session_state']), 'owner')
+    replay = shared_alice_serverless.handler(alice_event(0, 'e2e4', user, conflict['session_state']), None)
+    assert replay['response'] == first['response']
+    monkeypatch.setattr('shared_chess.runtime.services', lambda: pytest.fail('repeat must work offline'))
+    repeat = shared_alice_serverless.handler(alice_event(1, 'повтори', user, conflict['session_state']), None)
+    retry = shared_alice_serverless.handler(alice_event(1, 'повтори', user, repeat['session_state']), None)
+    assert retry['response'] == repeat['response'] == conflict['response']
+    assert len(calls) == 1
+
+
+def test_color_question_at_same_message_id_as_d4(core):
+    repo, _, auth, calls = core
+
+    def engine(board, level):
+        calls.append(board.fen())
+        return board.parse_san('e6')
+
+    service = GameService(repo, engine=engine)
+    start(service)
+    alice = SharedAlice(service, auth)
+    first = alice.handle(alice_event(0, 'пешка d4'), 'owner')
+    question = alice_event(0, 'мы за белых или за черных', first['user_state_update'], first['session_state'])
+    answer = alice.handle(question, 'owner')['response']
+    assert answer['text'] == 'Команду не выполнила. Вы играете белыми. Последний ход — е 6. Ваш ход.'
+    assert service.current('owner')['history_san'] == ['d4', 'e6']
+    assert len(calls) == 1
