@@ -10,6 +10,17 @@ from speaker import Speaker
 def position_query(request):
     command = ' '.join(re.findall(r'[а-яёa-z0-9]+', request.get('command', '').lower()))
     intents = request.get('nlu', {}).get('intents', {})
+    if command.replace('ё', 'е') in (
+        'мы за белых или за черных',
+        'я за белых или за черных',
+        'за кого я играю',
+        'каким цветом я играю',
+        'я за кого',
+        'за кого мы играем',
+        'чей ход',
+        'чей сейчас ход',
+    ):
+        return 'turn'
     if 'MY_KNIGHTS' in intents or command in ('где мои кони', 'где стоят мои кони', 'где мой конь'):
         return 'knights'
     if 'DESCRIBE_POSITION' in intents or command in ('назови позицию', 'опиши позицию', 'озвучь расстановку'):
@@ -27,9 +38,26 @@ _PIECE_NAMES = {
 }
 
 
+def color_prompt(user_color):
+    if user_color not in ('WHITE', 'BLACK'):
+        return ''
+    side = 'белыми' if user_color == 'WHITE' else 'чёрными'
+    return f'Вы играете {side}.'
+
+
+def turn_prompt(user_color, board):
+    color = color_prompt(user_color)
+    if not color:
+        return ''
+    turn = 'Ваш ход.' if board.turn == (user_color == 'WHITE') else 'Мой ход.'
+    return f'{color} {turn}'
+
+
 def position_response(query, board, user_color):
     if user_color not in ('WHITE', 'BLACK'):
         text = 'Сначала начните партию и выберите цвет фигур.'
+    elif query == 'turn':
+        text = turn_prompt(user_color, board)
     elif query == 'knights':
         squares = [chess.square_name(sq) for sq in board.pieces(chess.KNIGHT, user_color == 'WHITE')]
         if squares:

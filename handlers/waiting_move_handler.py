@@ -3,6 +3,7 @@ import logging
 import texts
 from metrics import emit_counter
 from move_extractor import MoveExtractor
+from position_query import turn_prompt
 from request_validators.intent_validator import IntentValidator
 from skill_state import SkillState
 from text_preparer import TextPreparer
@@ -74,14 +75,9 @@ class WaitingMoveHandler(BaseHandler):
         if game_state:
             return game_state
 
-        # Озвучиваем ход компьютера
-        text, text_tts = self.prep_text_to_say(
-            comp_move=comp_move,
-            prev_turn=comp_color,
-            text_to_show=self.game.get_board() + '\nВаш ход!',
-            text_to_say='. Ваш ход!',
-        )
-        return self.say(text, tts=text_tts)
+        text = self.game.get_board(move_pair=(user_move, comp_move))
+        tts = self.text_preparer.move_summary(user_move, comp_move, user_color)
+        return self.say(text, tts=tts)
 
     def _handle_user_move(self):
         """Обрабатывает ход пользователя.
@@ -196,10 +192,18 @@ class WaitingMoveHandler(BaseHandler):
         emit_counter('skill.move.' + reason_type.lower())
         if reason_type == 'NOT_DEFINED':
             command_text = self.request.get('request', {}).get('command', '')
+            if command_text.strip().lower() in ('пеш', 'пешка'):
+                return self.say('Повторите ход целиком. Назовите пешку и клетку, например «пешка дэ четыре».')
             text, text_tts = self.text_preparer.say_do_not_get(command_text=command_text)
             return self.say(text, tts=text_tts)
         if reason_type == 'INVALID':
-            text, text_tts = self.text_preparer.say_not_legal_move(user_move=user_move)
+            text, text_tts = self.text_preparer.say_not_legal_move(
+                user_move=user_move, board=self.game.board, last_move=self.game.get_last_move()
+            )
+            prompt = turn_prompt(self.game.get_user_color(), self.game.board)
+            if prompt:
+                text += '\n' + prompt
+                text_tts += '\n' + prompt
             return self.say(text, tts=text_tts)
         if reason_type == 'AMBIGUOUS':
             text, text_tts = self.text_preparer.say_ambiguous_move(moves=user_move)

@@ -2,7 +2,7 @@ import logging
 
 import texts
 from move_extractor import MoveExtractor
-from position_query import position_query, position_response
+from position_query import position_query, position_response, turn_prompt
 from request_validators.intent_validator import IntentValidator
 from skill_state import SkillState
 from tts_builder import TtsBuilder
@@ -61,21 +61,14 @@ class SpecialIntentHandler(BaseHandler):
                 return None
             # Если ждём, то показываем доску и предыдущий ход
             last_move = self.game.get_last_move()
-            comp_color = self.game.get_comp_color()
+            prompt = turn_prompt(self.game.get_user_color(), self.game.board)
+            text = texts.resume_text + '\n' + self.game.get_board() + '\n'
+            text_tts = texts.resume_text + '\n'
             if last_move:
-                text, text_tts = self.prep_text_to_say(
-                    comp_move=last_move, prev_turn=comp_color, text_to_show=self.game.get_board(), text_to_say=''
-                )
-                text = texts.resume_text + '\n' + text + '\nВаш ход!'
-                text_tts = texts.resume_text + '\n' + text_tts + '\nВаш ход!'
-            else:
-                text = texts.resume_text + '\n' + self.game.get_board() + '\nВаш ход!'
-                text_tts = (
-                    texts.resume_text
-                    + '\n'
-                    + TtsBuilder.with_silence_suffix('Показала доску на экране.')
-                    + '\nВаш ход!'
-                )
+                text += f'Последний ход — {last_move}.\n'
+                text_tts += f'Последний ход — {self.speaker.say_move(last_move)}.\n'
+            text += prompt
+            text_tts += prompt
             return self.say(text, tts=text_tts)
         if skill_state in (SkillState.INITIATED, ''):
             return None
@@ -121,13 +114,8 @@ class SpecialIntentHandler(BaseHandler):
 
     def _handle_undo(self):
         if self.game.undo_move():
-            comp_color = self.game.get_comp_color()
-            text, text_tts = self.prep_text_to_say(
-                comp_move='', prev_turn=comp_color, text_to_show=self.game.get_board(), text_to_say=''
-            )
-            text = texts.undo_text + '\n' + text
-            text_tts = texts.undo_text + '\n' + text_tts
-            return self.say(text, tts=text_tts)
+            prompt = turn_prompt(self.game.get_user_color(), self.game.board)
+            return self.say(texts.undo_text + self.game.get_board() + '\n' + prompt, tts=texts.undo_text + prompt)
         else:
             return self.say(texts.no_undo_text)
 
@@ -160,7 +148,7 @@ class SpecialIntentHandler(BaseHandler):
 
     def _handle_show_board(self):
         last_move = self.game.get_last_move()
-        comp_color = self.game.get_comp_color()
+        comp_color = self.game.get_comp_color() if last_move else ''
         add_text = self.game.get_board() + '\n' * 2 + 'FEN: ' + self.game.board.fen() + '\n'
         text, text_tts = self.prep_text_to_say(
             comp_move=last_move,
@@ -168,4 +156,8 @@ class SpecialIntentHandler(BaseHandler):
             text_to_show=add_text,
             text_to_say=TtsBuilder.with_silence_suffix('Показала доску в чате.'),
         )
+        if self.game.get_skill_state() == SkillState.WAITING_MOVE:
+            prompt = turn_prompt(self.game.get_user_color(), self.game.board)
+            text += prompt
+            text_tts += '\n' + prompt
         return self.say(text, tts=text_tts)

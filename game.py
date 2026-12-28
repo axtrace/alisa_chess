@@ -258,7 +258,7 @@ class Game:
     _EMPTY_SQUARE = '□'
     _LAST_MOVE_FROM_MARK = '▫'  # клетка, откуда ушла фигура в последнем ходе
 
-    def get_board(self, perspective=None):
+    def get_board(self, perspective=None, *, move_pair=None):
         """Возвращает текстовое представление доски с метками файлов/рангов.
 
         Особенности рендера:
@@ -268,6 +268,7 @@ class Game:
         - подсветка клетки, откуда был сделан последний ход, символом `∙`;
         - пометка шаха строкой `— Шах!` под доской.
 
+        :param move_pair: ходы игрока и Алисы в SAN для подписей справа от доски.
         :param perspective: 'white' или 'black' — принудительная ориентация.
             По умолчанию подбирается из `self.user_color` (BLACK → переворот).
         """
@@ -297,8 +298,17 @@ class Game:
         file_letters = self._BOARD_FILES[::-1] if flipped else self._BOARD_FILES
         footer = '  ' + ' '.join(file_letters)
 
+        check = self.board.is_check() and not self.board.is_checkmate()
+        if move_pair:
+            user_move, comp_move = move_pair
+            color = 'чёрные' if self.user_color == 'BLACK' else 'белые'
+            lines[3] += f'   Вы ({color}) — {user_move}.'
+            lines[4] += f'   Я — {comp_move}.'
+            lines[6] += '   Шах! Ваш ход!' if check else '   Ваш ход!'
+            return '\n'.join(lines + [footer])
+
         result = '\n'.join(lines + [footer])
-        if self.board.is_check() and not self.board.is_checkmate():
+        if check:
             result += '\n— Шах!'
         return result + '\n'
 
