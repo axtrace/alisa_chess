@@ -13,19 +13,7 @@ from shared_chess.voice_request import matches_request, request_hash
 
 _init_started = time.monotonic()
 setup_logging()
-# Временный замер в закрытой тестовой функции: как в проде, ydb импортируется внутри services().
-_profile_test = (
-    os.environ.get('SHARED_DIALOGS_FUNCTION_ID') == 'd4e8q2rnrsp61kcn3n2c'
-    and os.environ.get('SHARED_ALICE_AUTH') == 'dialogs_iam'
-    and os.environ.get('CHESS_STORAGE') == 'ydb'
-    and os.environ.get('SHARED_GAMES_ENABLED') == 'true'
-    and os.environ.get('YDB_DATABASE', '').endswith('/etnkf4jq5020ksn7e0go')
-    and os.environ.get('YDB_TABLE_PREFIX') == 'test_chess_'
-    and 'VOICE_YDB_PERCENT' not in os.environ
-    and 'VOICE_CLOSED_PILOT' not in os.environ
-)
-if not _profile_test:
-    preload_pilot_modules()
+preload_pilot_modules()
 # Списываем предзагрузку только один раз. Простой до первого запроса не учитываем.
 _init_cost = iter((time.monotonic() - _init_started,))
 HANDLER_LIMIT = 2.5
@@ -33,22 +21,7 @@ COLD_LIMIT = 2.7  # Оставляем 300 мс на запуск среды и 
 
 
 def handler(event, context):
-    first = next(_init_cost, None)
-    seconds = min(HANDLER_LIMIT, COLD_LIMIT - (first or 0.0))
-    if event == {'profile_init': 1}:
-        if not _profile_test or getattr(context, 'function_name', None) != 'd4e8q2rnrsp61kcn3n2c':
-            raise ValueError('Not testing')
-        from shared_chess.runtime import services
-
-        with budget(seconds):
-            started = time.perf_counter()
-            repo, _, _ = services()
-            elapsed = time.perf_counter() - started
-            return {
-                'first': first is not None,
-                'services_ms': round(elapsed * 1000, 2),
-                'phases_ms': repo.init_profile if first is not None else {},
-            }
+    seconds = min(HANDLER_LIMIT, COLD_LIMIT - next(_init_cost, 0.0))
     with (
         budget(seconds, retry_ydb=True),
         measure_skill_request('voice-ydb' if 'VOICE_YDB_PERCENT' in os.environ else 'pilot'),
