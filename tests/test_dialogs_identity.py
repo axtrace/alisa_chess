@@ -326,3 +326,12 @@ def test_personal_rollout_matches_only_the_authenticated_account(native, monkeyp
     for identity in ({'user_id': 'another-account'}, {}):
         event['session']['user'] = identity
         assert shared_alice_serverless.handler(event, context) == 'legacy'
+
+
+def test_init_probe_rejects_non_test_function(monkeypatch):
+    monkeypatch.setattr(shared_alice_serverless, '_profile_test', True)
+    with pytest.raises(ValueError, match='Not testing'):
+        shared_alice_serverless.handler({'profile_init': 1}, SimpleNamespace(function_name='production'))
+    monkeypatch.setattr(shared_alice_serverless, '_profile_test', False)
+    with pytest.raises(ValueError, match='Not testing'):
+        shared_alice_serverless.handler({'profile_init': 1}, SimpleNamespace(function_name='d4e8q2rnrsp61kcn3n2c'))
