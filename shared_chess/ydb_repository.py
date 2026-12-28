@@ -15,40 +15,20 @@ logger = logging.getLogger(__name__)
 
 class YdbRepository:
     def __init__(self, endpoint, database, prefix='chess_', driver=None, *, while_connecting=None):
-        started = time.perf_counter()
         import ydb
-
-        imported = time.perf_counter()
 
         if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', prefix):
             raise ValueError('Некорректный префикс таблиц')
         self.prefix = prefix
         self.ydb = ydb
-        credentials = None if driver else ydb.credentials_from_env_variables()
-        provider = time.perf_counter()
-        self.driver = driver or ydb.Driver(endpoint=endpoint, database=database, credentials=credentials)
-        created = time.perf_counter()
-        ready = []
+        self.driver = driver or ydb.Driver(
+            endpoint=endpoint, database=database, credentials=ydb.credentials_from_env_variables()
+        )
         try:
-            if not driver and prefix == 'test_chess_':
-                self.driver.async_wait().add_done_callback(lambda future: ready.append(time.perf_counter()))
             if while_connecting is not None:
                 while_connecting()
-            loaded = time.perf_counter()
             self.driver.wait(timeout=remaining(1.0), fail_fast=True)
-            connected = time.perf_counter()
             self.pool = ydb.QuerySessionPool(self.driver, size=4)
-            end = time.perf_counter()
-            self.init_profile = {
-                'sdk': round((imported - started) * 1000, 2),
-                'provider': round((provider - imported) * 1000, 2),
-                'driver': round((created - provider) * 1000, 2),
-                'voice': round((loaded - created) * 1000, 2),
-                'wait': round((connected - loaded) * 1000, 2),
-                'pool': round((end - connected) * 1000, 2),
-                'total': round((end - started) * 1000, 2),
-                'ready_after_driver': round((ready[0] - created) * 1000, 2) if ready else None,
-            }
         except Exception:
             self.driver.stop()
             raise
