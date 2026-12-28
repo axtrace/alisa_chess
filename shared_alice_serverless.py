@@ -9,6 +9,7 @@ from metrics import emit_counter, measure_skill_request
 from shared_chess.deadline import budget
 from shared_chess.replies import inline_state
 from shared_chess.runtime import preload_pilot_modules
+from shared_chess.voice_request import matches_request, request_hash
 
 _init_started = time.monotonic()
 setup_logging()
@@ -46,14 +47,20 @@ def _handle(event, context):
     duplicate = session_state.get('last_message_id') is not None and session_state['last_message_id'] == session.get(
         'message_id'
     )
-    if previous.get('kind') == 'inline' and (repeats or duplicate):
+    prior_hash = session_state.get('request_hash')
+    conflict = duplicate and prior_hash and not matches_request(prior_hash, request)
+    if previous.get('kind') == 'inline' and (repeats or duplicate) and not conflict:
         # Reply replay grants no game access and must work during a storage outage.
         return {
             'version': '1.0',
             'session': session,
             'response': previous['response'],
             **player_state_update(session, user),
-            'session_state': {**session_state, 'last_message_id': session.get('message_id')},
+            'session_state': {
+                **session_state,
+                'last_message_id': session.get('message_id'),
+                'request_hash': request_hash(request),
+            },
         }
     access_token = (session.get('user') or {}).get('access_token', '')
     try:

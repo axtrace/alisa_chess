@@ -1,6 +1,5 @@
 """Адаптер общего режима: owner получает из проверенной сессии, не user_id JSON."""
 
-import hashlib
 import re
 import uuid
 
@@ -11,6 +10,9 @@ from request_validators.intent_validator import IntentValidator
 from shared_chess.replies import inline_state, resolve_reply
 from shared_chess.repository import encode
 from shared_chess.service import ServiceError
+from shared_chess.voice_request import matches_entry, matches_request, request_hash
+from skill_state import SkillState
+from speaker import Speaker
 
 
 class SharedAlice:
@@ -19,29 +21,58 @@ class SharedAlice:
         self.pairing_enabled = pairing_enabled
 
     def handle(self, event, owner):
-        request_hash = hashlib.sha256(encode(event.get('request', {})).encode()).hexdigest()[:32]
-        saved = event.get('state', {}).get('session', {})
-        if (
-            saved.get('last_message_id') == event['session']['message_id']
-            and saved.get('request_hash')
-            and saved['request_hash'] != request_hash
-        ):
-            response, state = inline_state(
-                event['session']['message_id'], 'Номер сообщения уже использован. Повторите запрос новым сообщением.'
-            )
-            return self._envelope(event['session'], response, player_state(event), state)
-        result = self._handle(event, owner, request_hash)
-        result['session_state']['request_hash'] = request_hash
+        digest = request_hash(event.get('request', {}))
+        result = self._handle(event, owner, digest)
+        result['session_state'] = {**result['session_state'], 'request_hash': digest}
         return result
 
-    def _handle(self, event, owner, request_hash):
+    def _conflict(self, session, owner, user, source):
+        emit_counter('skill.voice.message_conflict', tags={'source': source})
+        try:
+            voice = self.service.voice_snapshot(owner)
+        except Exception as error:
+            emit_counter('skill.shared.error', tags={'kind': type(error).__name__})
+            text = 'Команду не выполнила. Не удалось проверить позицию. Скажите «покажи доску».'
+        else:
+            user = self._user_state(voice, user)
+            text = 'Команду не выполнила. ' + self._position_hint(voice)
+        response, state = inline_state(session['message_id'], text)
+        return self._envelope(session, response, user, state)
+
+    @staticmethod
+    def _position_hint(voice):
+        current = voice['snapshot']
+        stage = voice['game_state'].get('skill_state')
+        if current['busy']:
+            return 'Предыдущая команда ещё обрабатывается. Скажите «покажи доску» чуть позже.'
+        prompts = {
+            SkillState.WAITING_COLOR: 'Выберите цвет. Белые или чёрные?',
+            SkillState.WAITING_CONFIRM: 'Начнём партию?',
+            SkillState.WAITING_NEWGAME_CONFIRM: 'Начать новую партию?',
+            SkillState.WAITING_RESIGN_CONFIRM: 'Вы хотите сдаться?',
+            SkillState.WAITING_DRAW_CONFIRM: 'Подтверждаете ничью?',
+            SkillState.WAITING_SKILL_LEVEL: 'Назовите уровень сложности.',
+        }
+        if stage in prompts:
+            return prompts[stage]
+        if not current['game_id']:
+            return 'Сейчас нет активной партии. Скажите «новая игра».'
+        if current['status'] != 'playing':
+            return 'Партия завершена. Скажите «новая игра».'
+        color = 'белыми' if current['user_color'] == 'WHITE' else 'чёрными'
+        hint = f'Вы играете {color}. '
+        if current['last_move']:
+            hint += f'Последний ход — {Speaker().say_move(current["last_move"])}. '
+        return hint + ('Ваш ход.' if current['legal_moves'] else 'Сейчас ход соперника.')
+
+    def _handle(self, event, owner, digest):
         session = event['session']
         message_id = session['message_id']
         context = {
             'skill_id': session['skill_id'],
             'session_id': session['session_id'],
             'message_id': message_id,
-            'input_hash': request_hash,
+            'input_hash': digest,
         }
         user = dict(player_state(event))
         saved = event.get('state', {}).get('session', {})
@@ -49,15 +80,25 @@ class SharedAlice:
         text = request.get('command', '').strip().lower()
         previous = saved.get('previous_response')
         try:
-            if saved.get('last_message_id') is not None and saved['last_message_id'] == message_id and previous:
-                response = resolve_reply(self.service.repository, owner, context, previous)
-                return self._envelope(session, response, user, saved)
+            operation_id = encode(['alice', context['skill_id'], context['session_id'], message_id])
+            if saved.get('last_message_id') is not None and saved['last_message_id'] == message_id:
+                prior = saved.get('request_hash')
+                if prior and not matches_request(prior, request):
+                    # После конфликта в сессии лежит подсказка. Исходный ответ всё ещё
+                    # доступен в журнале. Там же сверяем старый хеш при смене версии.
+                    if (previous or {}).get('kind') == 'inline' or not str(prior).startswith('v2:'):
+                        entry, _ = self.service.voice_input(owner, operation_id)
+                        if entry and entry['status'] == 'DONE' and matches_entry(entry, request):
+                            return self._command_reply(session, user, entry['result'])
+                    return self._conflict(session, owner, user, 'session')
+                if previous:
+                    response = resolve_reply(self.service.repository, owner, context, previous)
+                    return self._envelope(session, response, user, saved)
             if previous and (
                 'YANDEX.REPEAT' in request.get('nlu', {}).get('intents', {}) or text in ('повтори', 'повторить')
             ):
                 response = resolve_reply(self.service.repository, owner, context, previous)
                 return self._envelope(session, response, user, {**saved, 'last_message_id': message_id})
-            operation_id = encode(['alice', context['skill_id'], context['session_id'], message_id])
             code = re.search(r'(?:подключить экран|подключи экран).*?(\d{6})', text)
             expected = user.get('game_ref')
             confirmation = saved.get('confirm')  # Контекст прежней версии пилота.
@@ -87,8 +128,8 @@ class SharedAlice:
                 return self._command_reply(session, user, result)
             entry, voice = self.service.voice_input(owner, operation_id)
             if entry:
-                if entry.get('reply_context', {}).get('input_hash') != request_hash:
-                    raise ServiceError('IDEMPOTENCY_KEY_REUSED', 'Номер сообщения уже использован для другого запроса.')
+                if not matches_entry(entry, request):
+                    return self._conflict(session, owner, user, 'journal')
                 result = self.service.execute(
                     owner, operation_id, entry['command'], entry.get('reply_context'), include_voice=True
                 )
@@ -136,6 +177,8 @@ class SharedAlice:
             result = self.service.execute(owner, operation_id, command, context, include_voice=True)
             return self._command_reply(session, user, result)
         except ServiceError as error:
+            if error.code == 'IDEMPOTENCY_KEY_REUSED':
+                return self._conflict(session, owner, user, 'reserve')
             emit_counter('skill.shared.rejected', tags={'code': error.code})
             response, state = inline_state(message_id, error.message)
             return self._envelope(session, response, user, state)
