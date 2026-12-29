@@ -42,6 +42,9 @@ def preload_pilot_modules():
         archive = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ydb-sdk.zip')
         if os.path.isfile(archive) and archive not in sys.path:
             sys.path.insert(0, archive)
+        # Временный замер в режиме ленивого импорта прода.
+        if os.environ.get('SHARED_DIALOGS_FUNCTION_ID') == 'd4e8q2rnrsp61kcn3n2c':
+            return
         # Импорт диалога совмещаем с подключением драйвера в services().
         sdk = import_module('ydb')
         if archive in sys.path:
