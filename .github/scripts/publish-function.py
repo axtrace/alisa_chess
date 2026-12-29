@@ -11,7 +11,7 @@ ROLLOUT_STAGES = ('owner', '1', '5', '25', '35', '50', '75', '100')
 
 # Function ID, entrypoint, memory (GiB), timeout and named tag.
 TARGETS = {
-    'testing': ('d4e8q2rnrsp61kcn3n2c', 'shared_alice_serverless.handler', 8, '5s', 'shared-pilot'),
+    'testing': ('d4e8q2rnrsp61kcn3n2c', 'shared_alice_serverless.handler', 2, '5s', 'shared-pilot'),
     'api-testing': ('d4ejp5195b9ehust1eed', 'app_serverless.handler', 1, '30s', 'api-testing'),
     'closed-ydb': ('d4etgre1sg7vl07cddal', 'shared_alice_serverless.handler', 8, '5s', None),
     'production-ydb': ('d4enqm5nkmh02evh4rv8', 'shared_alice_serverless.handler', 8, '5s', None),
@@ -193,9 +193,9 @@ def publish():
             if old not in stages or stages.index(new) - stages.index(old) not in (0, 1):
                 raise ValueError('Keep the current cohort or advance one stage')
             verify(current, {**expected, 'environment': {**environment, 'VOICE_YDB_PERCENT': old}})
-    elif target == 'testing' and current.get('id') == 'd4e9c00s5a8tu5cr20lo':
-        # Разовый переход 2 → 8 ГиБ только для этой версии теста. Новую версию проверяем строго.
-        verify(current, {**expected, 'resources': {'memory': str(2 * 1024**3)}})
+    elif target == 'testing' and current.get('id') == 'd4e7d4nc7p7bmm40rvvg':
+        # Разовый переход 8 → 2 ГиБ только для этой версии теста. Новую версию проверяем строго.
+        verify(current, {**expected, 'resources': {'memory': str(8 * 1024**3)}})
     elif current:
         verify(current)
     if current.get('description') != desc:

@@ -201,8 +201,10 @@ Any response fields (`response.text`, `response.tts`, `end_session`, `buttons`) 
 - Run `git push` without the owner's permission. For requested changes targeting only
   `alice-chess-testing`, the owner grants standing permission (unless explicitly overridden)
   to push a feature branch, open a PR, merge into `master` after CI passes on the current
-  PR head, and verify the GitHub Actions deployment and the test function. This does not
-  authorize production releases, rollout changes, or deployments to other functions.
+  PR head, deploy and verify the test function via GitHub Actions, run isolated benchmarks,
+  and restore normal test settings via the same process. No additional confirmation is
+  needed for these steps. This does not authorize production releases, rollout changes,
+  or deployments to other functions.
 
 ---
 
