@@ -10,7 +10,15 @@ from shared_chess.deadline import COMMIT_RESERVE, can_retry_ydb, remaining, seco
 from shared_chess.repository import TABLES, encode
 
 FIRST_RPC_LIMIT = 0.8
+# Оставляем время на выход из транзакции до повторной проверки бюджета.
+READ_RETRY_RESERVE = COMMIT_RESERVE + 0.05
 logger = logging.getLogger(__name__)
+
+
+def _change(previous, current):
+    if previous is None or current is None:
+        return 'unknown'
+    return 'same' if previous == current else 'changed'
 
 
 class YdbRepository:
@@ -47,22 +55,34 @@ class YdbRepository:
         tags = {'operation': operation.__name__ if safe else 'other', 'recovery': 'none'}
         attempts = 0
         phase_started = time.monotonic()
+        first_session = first_node = None
 
         def timeout(phase, limit=3.0):
             nonlocal phase_started
             phase_started = time.monotonic()
             tags['phase'] = phase
             seconds = remaining()
-            if safe and attempts == 1 and can_retry_ydb() and seconds >= FIRST_RPC_LIMIT + COMMIT_RESERVE:
-                return min(limit, FIRST_RPC_LIMIT)
+            if safe and attempts == 1 and can_retry_ydb():
+                # После холодного старта одному SELECT не отдаём весь остаток.
+                # Делим время, только если обеим попыткам остаётся хотя бы по 400 мс.
+                if phase == 'read' and seconds >= 2 * READ_RETRY_RESERVE:
+                    return min(limit, FIRST_RPC_LIMIT, seconds - READ_RETRY_RESERVE)
+                if seconds >= FIRST_RPC_LIMIT + COMMIT_RESERVE:
+                    return min(limit, FIRST_RPC_LIMIT)
             return min(limit, seconds)
 
         def run():
-            nonlocal attempts
+            nonlocal attempts, first_session, first_node
             attempts += 1
             tags['attempts'] = str(attempts)
             # Пересчитываем остаток и для внутреннего повтора SDK после backoff.
             with self.pool.checkout(timeout=timeout('acquire', 1.0)) as session:
+                # В метриках только результат сравнения, без идентификаторов SDK.
+                if attempts == 1:
+                    first_session, first_node = session.session_id, session.node_id
+                elif 'timeout_phase' in tags:
+                    tags['retry_session'] = _change(first_session, session.session_id)
+                    tags['retry_node'] = _change(first_node, session.node_id)
                 with session.transaction(self.ydb.QuerySerializableReadWrite()) as tx:
                     transaction = YdbTransaction(tx, self.prefix, self.ydb, timeout)
                     result = operation(transaction)
