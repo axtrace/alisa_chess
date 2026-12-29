@@ -27,9 +27,11 @@ class Speaker:
 
     check = {'ru': 'шах.', 'en': 'check.'}
 
-    mate = {'ru': '**мат**.', 'en': '**checkmate**.'}
+    # Ударение «м+ат» без точки и Markdown-разметки нужно, чтобы TTS Алисы
+    # не раскрывал «мат.» как сокращение «математическое» в конце фразы.
+    mate = {'ru': 'м+ат', 'en': 'checkmate'}
 
-    checkmate_names = {'+': {'ru': 'шах', 'en': 'check'}, '#': {'ru': '**мат**.', 'en': '**checkmate**'}}
+    checkmate_names = {'+': {'ru': 'шах', 'en': 'check'}, '#': {'ru': 'м+ат', 'en': 'checkmate'}}
 
     captures_names = {'ru': 'берёт', 'en': 'capture'}
 
