@@ -278,10 +278,10 @@ def test_personal_pilot_cannot_replace_owner_or_skip_a_stage(prod_rollout, monke
 
 def test_testing_memory_transition_is_pinned(pipeline):
     calls, state = pipeline('testing')
-    state['resources'] = {'memory': str(2 * 1024**3)}
+    state['resources'] = {'memory': str(8 * 1024**3)}
     with pytest.raises(RuntimeError, match='resources'):
         release.publish()
     assert not any('put-object' in c for c in calls)
-    state['id'] = 'd4e9c00s5a8tu5cr20lo'
+    state['id'] = 'd4e7d4nc7p7bmm40rvvg'
     release.publish()
-    assert state['resources'] == {'memory': str(8 * 1024**3)}
+    assert state['resources'] == {'memory': str(2 * 1024**3)}

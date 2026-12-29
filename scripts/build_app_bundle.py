@@ -57,8 +57,6 @@ def build(engine, destination, include_skill=False, *, target=None, testing_deps
     files.extend(root / name for name in SKILL)
     for directory in ('handlers', 'request_validators'):
         files.extend((root / directory).glob('*.py'))
-    if target == 'testing':
-        files.append(root / 'scripts' / 'engine_probe.py')
     if target in ('testing', 'production-ydb'):
         files.append(root / 'shared_alice_serverless.py')
         books = root / 'shared_chess' / 'books'
