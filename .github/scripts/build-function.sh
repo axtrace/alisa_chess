@@ -29,13 +29,39 @@ else
   engine="$work/stockfish/stockfish-linux-x86-64-universal"
   entrypoint=app_serverless
 fi
-python scripts/build_app_bundle.py --target "$target" --stockfish "$engine" --output dist/function.zip
+extra=()
+if [[ "$target" == testing ]]; then
+  python -m pip install -q --no-compile --target "$work/deps" -r requirements-app.txt
+  extra=(--testing-deps "$work/deps")
+fi
+PYTHONHASHSEED=0 python scripts/build_app_bundle.py --target "$target" --stockfish "$engine" --output dist/function.zip "${extra[@]}"
 (cd dist && sha256sum function.zip > function.sha256)
 # Test imports and a real UCI move with only the files/dependencies shipped to this function.
 unzip -q dist/function.zip -d "$work/app"
 python -m venv "$work/venv"
 cd "$work/app"
-"$work/venv/bin/python" -m pip install -q -r requirements.txt
+if [[ "$target" == testing ]]; then
+  # Verify the unpacked artifact without pip or a writable cache. Fail on source recompilation.
+  "$work/venv/bin/python" -B - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path.cwd()
+def verify_cache(event, args):
+    if event == 'compile' and isinstance(args[1], str) and args[1].startswith(str(root) + '/'):
+        raise RuntimeError(f'Unexpected source compilation: {args[1]}')
+
+sys.addaudithook(verify_cache)
+import ydb, chess, pydantic, shared_alice_serverless
+from shared_chess import dialog
+
+for module in (ydb, chess, pydantic, shared_alice_serverless, dialog):
+    assert Path(module.__file__).is_relative_to(root)
+    assert Path(module.__cached__).is_file()
+PY
+else
+  "$work/venv/bin/python" -m pip install -q -r requirements.txt
+fi
 timeout 60s "$work/venv/bin/python" - "$entrypoint" "$target" <<'PY'
 import importlib
 import sys

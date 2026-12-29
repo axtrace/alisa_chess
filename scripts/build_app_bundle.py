@@ -3,8 +3,12 @@
 
 import argparse
 import hashlib
+import importlib.util
+import py_compile
 import re
 import struct
+import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -28,7 +32,11 @@ SKILL = (
 )
 
 
-def build(engine, destination, include_skill=False, *, target=None):
+def build(engine, destination, include_skill=False, *, target=None, testing_deps=None):
+    if testing_deps is not None and (
+        target != 'testing' or sys.implementation.cache_tag != 'cpython-314' or sys.flags.optimize
+    ):
+        raise ValueError('Precompiled dependencies require testing and CPython 3.14 without optimization')
     if target is None:
         target = 'testing' if include_skill else 'api-testing'
     if target not in ('testing', 'production', 'production-ydb', 'api-testing'):
@@ -72,10 +80,31 @@ def build(engine, destination, include_skill=False, *, target=None):
         bundle.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
 
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(destination, 'w') as bundle:
-        for path in sorted(files):
-            write(path.relative_to(root).as_posix(), path.read_bytes())
-        write('requirements.txt', (root / requirements).read_bytes())
+    members = {path.relative_to(root).as_posix(): path for path in sorted(files)}
+    if testing_deps is not None:
+        for path in sorted(testing_deps.rglob('*')):
+            relative = path.relative_to(testing_deps)
+            if relative.parts[0] == 'bin' or '__pycache__' in relative.parts or not path.is_file():
+                continue
+            name = relative.as_posix()
+            if name in members or name in ('requirements.txt', 'stockfish'):
+                raise ValueError(f'Package collision: {name}')
+            members[name] = path
+    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(destination, 'w') as bundle:
+        for name, path in members.items():
+            write(name, path.read_bytes())
+            if testing_deps is not None and name.endswith('.py'):
+                output = Path(tmp) / 'module.pyc'
+                py_compile.compile(
+                    path,
+                    cfile=str(output),
+                    dfile=name,
+                    doraise=True,
+                    invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH,
+                )
+                write(importlib.util.cache_from_source(name), output.read_bytes())
+        if testing_deps is None:
+            write('requirements.txt', (root / requirements).read_bytes())
         write('stockfish', raw, 0o100755)
         write('STOCKFISH_COPYING.txt', license_file.read_bytes())
         write('STOCKFISH_SOURCE.txt', source.encode())
@@ -86,6 +115,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stockfish', required=True, type=Path)
     parser.add_argument('--output', type=Path, default=Path('prototype-data/cloud/app-testing.zip'))
+    parser.add_argument('--testing-deps', type=Path)
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
         '--target', choices=('testing', 'production', 'production-ydb', 'api-testing'), default='api-testing'
@@ -94,4 +124,4 @@ if __name__ == '__main__':
         '--include-skill', dest='target', action='store_const', const='testing', help='Alias for --target testing'
     )
     args = parser.parse_args()
-    print(build(args.stockfish, args.output, target=args.target))
+    print(build(args.stockfish, args.output, target=args.target, testing_deps=args.testing_deps))
