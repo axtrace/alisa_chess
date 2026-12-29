@@ -1,5 +1,6 @@
 """Временный профиль загрузки SDK на CPython 3.14, только в тестовом ZIP."""
 
+import importlib.util
 import os
 import sys
 import time
@@ -42,6 +43,18 @@ def measure():
                 stats[key] = stats.get(key, 0) + 1
         stack.append([code, name, clock(), 0.0])
 
+    def unwind(code, offset, error):
+        if code is read or code in validators:
+            key = code.co_name + '_' + type(error).__name__
+            stats[key] = stats.get(key, 0) + 1
+        end(code, offset, error)
+
+    validators = (
+        _bootstrap_external._classify_pyc.__code__,
+        _bootstrap_external._validate_hash_pyc.__code__,
+        _bootstrap_external._validate_timestamp_pyc.__code__,
+    )
+
     def end(code, offset, result):
         if not stack or stack[-1][0] is not code:
             return
@@ -64,7 +77,7 @@ def measure():
     try:
         mon.register_callback(tool, mon.events.PY_START, begin)
         mon.register_callback(tool, mon.events.PY_RETURN, end)
-        mon.register_callback(tool, mon.events.PY_UNWIND, end)
+        mon.register_callback(tool, mon.events.PY_UNWIND, unwind)
         for obj in (find, pyc, source, read):
             mon.set_local_events(tool, obj, mon.events.PY_START | mon.events.PY_RETURN)
         mon.set_events(tool, mon.events.PY_UNWIND)
@@ -87,4 +100,17 @@ def measure():
     stats['sibling'] = int(os.path.isfile(sibling))
     profile = {k: round(v, 2) for k, v in stats.items()}
     profile['top'] = [(k, round(v, 2)) for k, v in sorted(samples, key=lambda x: -x[1])[:6]]
+    profile['runtime'] = sys.version.split()[0]
+    profile['loader'] = type(sdk.__loader__).__name__
+    profile['magic'] = importlib.util.MAGIC_NUMBER.hex()
+    try:
+        with open(sdk.__cached__, 'rb') as cache:
+            header = cache.read(16)
+        with open(sdk.__file__, 'rb') as module:
+            data = module.read()
+        profile['cache_magic'] = header[:4].hex()
+        profile['flags'] = int.from_bytes(header[4:8], 'little')
+        profile['hash_match'] = header[8:16] == importlib.util.source_hash(data)
+    except OSError as error:
+        profile['read_error'] = type(error).__name__
     return profile
