@@ -14,6 +14,7 @@ from uuid import uuid4
 import chess
 import pytest
 from test_golden_games import make_event
+from test_long_coordinates import MARSHALL_FEN
 
 import alice_serverless
 import shared_alice_serverless
@@ -24,6 +25,7 @@ from shared_chess.service import GameService
 
 DATA = Path(__file__).parent / 'fixtures' / 'voice_dialog'
 SCENARIOS = {
+    'coordinates': [('d1d3', {})],
     'black': [('', {}), ('да', {}), ('черные', {'BLACK_WORD': {}})],
     'resume_undo': [
         ('', {}),
@@ -141,6 +143,8 @@ def test_cancel_skill_level_preserves_position_and_can_be_repeated(repository):
 
 def play(scenario, handler, context, account, engine, current=None, *, anonymous=False):
     user = {} if scenario == 'black' else old_game()
+    if scenario == 'coordinates':
+        user['game_state'].update(board_state=MARSHALL_FEN, last_move='Bg4')
     session = {}
     turns = []
     previous_snapshot = None
@@ -173,6 +177,11 @@ def play(scenario, handler, context, account, engine, current=None, *, anonymous
                 assert snapshot['fen'] == turn['fen']
                 assert snapshot['revision'] == user['game_ref']['revision']
                 assert snapshot['skill_level'] == turn['level']
+        if scenario == 'coordinates':
+            expected = chess.Board(MARSHALL_FEN)
+            for move in ('Qd3', 'Bf3'):
+                expected.push_san(move)
+            assert turn['fen'] == expected.fen()
         if scenario == 'repeat' and index == 1:
             assert turn == turns[-1]
             if current:
@@ -218,6 +227,8 @@ def test_dialog_parity(scenario, anonymous, repository, monkeypatch, _stub_stock
 
     engine = Mock()
     engine.play.return_value.move = chess.Move.from_uci('e2e4' if scenario == 'black' else 'b8c6')
+    if scenario == 'coordinates':
+        engine.play.return_value.move = chess.Move.from_uci('g4f3')
     _stub_stockfish_engine.side_effect = None
     _stub_stockfish_engine.return_value = engine
     legacy = play(scenario, alice_serverless.handler, context, account, engine, anonymous=anonymous)

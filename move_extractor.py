@@ -1,6 +1,8 @@
 import logging
 import re
 
+import chess
+
 logger = logging.getLogger(__name__)
 
 
@@ -22,16 +24,7 @@ class MoveExtractor:
         'h': {'h', 'aitch', 'аш', 'ш', 'эйч', 'x', 'xa', 'xe', 'xэ', 'hotel', 'шура'},
     }
 
-    # rank_map = {
-    #     '1': {'1', 'один', 'one'},
-    #     '2': {'2', 'two', 'два'},
-    #     '3': {'3', 'three', 'три'},
-    #     '4': {'4', 'four', 'четыре'},
-    #     '5': {'5', 'five', 'пять'},
-    #     '6': {'6', 'six', 'шесть'},
-    #     '7': {'7', 'seven', 'семь'},
-    #     '8': {'8', 'eight', 'восемь'}
-    # }
+    ranks = dict(zip('один два три четыре пять шесть семь восемь'.split(), '12345678', strict=True))
 
     piece_map = {
         # allowed low register only
@@ -122,9 +115,15 @@ class MoveExtractor:
         extracted_move_structure = self._extract_move_from_intents(request)
         logger.debug(f'Extracted move from intents: {extracted_move_structure}')
 
-        if not extracted_move_structure:
-            # Если интенты не помогли, пробуем извлечь из текста
-            extracted_move_structure = self._extract_move_from_text(request)
+        if not (extracted_move_structure.get('file_from') and extracted_move_structure.get('rank_from')):
+            # Неполный интент не должен терять явно произнесённую исходную клетку.
+            parsed = self._extract_move_from_text(request)
+            if parsed.get('file_from') and parsed.get('rank_from'):
+                for key in ('piece', 'promotion_piece'):
+                    parsed[key] = parsed[key] or extracted_move_structure.get(key, '')
+                extracted_move_structure = parsed
+            elif not extracted_move_structure:
+                extracted_move_structure = parsed
             logger.debug(f'Extracted move from text: {extracted_move_structure}')
 
         if not extracted_move_structure:
@@ -240,6 +239,13 @@ class MoveExtractor:
 
         command_text = request.get('request', {}).get('command', '')
 
+        command_text = re.sub(
+            r'\b(?:' + '|'.join(self.ranks) + r')\b',
+            lambda m: self.ranks[m[0].lower()],
+            command_text,
+            flags=re.IGNORECASE,
+        )
+
         # Получаем фигуру
         piece = self._get_piece_(command_text)
         promotion_piece = ''
@@ -260,6 +266,10 @@ class MoveExtractor:
         file_from, rank_from = '', ''
         if len(squares) > 1:
             file_from, rank_from = self._get_square(squares[0])
+
+            suffix = re.search(r'[1-8]=?([qrbn])$', command_text.strip(), re.IGNORECASE)
+            if suffix:
+                promotion_piece = suffix[1].upper()
 
         if not (len(file_to) and len(rank_to)):
             return move_structure
@@ -312,6 +322,25 @@ class MoveExtractor:
 
     def _find_matching_moves(self, board, move_structure):
         logger.debug(f'_find_matching_moves received: {move_structure}')
+
+        origin = move_structure.get('file_from', '') + move_structure.get('rank_from', '')
+        target = move_structure.get('file_to', '') + move_structure.get('rank_to', '')
+        if len(origin) == len(target) == 2:
+            # SAN обычно опускает исходную клетку, а при рокировке — обе.
+            if origin not in chess.SQUARE_NAMES or target not in chess.SQUARE_NAMES:
+                return []
+            start, end = chess.parse_square(origin), chess.parse_square(target)
+            actual = board.piece_at(start)
+            named = move_structure.get('piece')
+            if not actual or (named and actual.symbol().lower() != named.lower()):
+                return []
+            promotion = move_structure.get('promotion_piece')
+            try:
+                kind = chess.PIECE_SYMBOLS.index(promotion.lower()) if promotion else None
+                move = board.find_move(start, end, kind)
+            except ValueError:
+                return []
+            return [board.san(move)] if move.to_square == end else []
 
         legal_moves = [board.san(m) for m in board.legal_moves]
         logger.debug(f'legal_moves: {legal_moves}')
