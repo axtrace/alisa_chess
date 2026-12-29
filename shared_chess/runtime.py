@@ -39,12 +39,7 @@ def preload_pilot_modules():
         return
     try:
         # Импорт диалога совмещаем с подключением драйвера в services().
-        if os.environ.get('SHARED_DIALOGS_FUNCTION_ID') == 'd4e8q2rnrsp61kcn3n2c':
-            from scripts.sdk_import_probe import measure
-
-            return measure()
-        else:
-            import_module('ydb')
+        import_module('ydb')
     except Exception as error:
         # Обычный путь повторит импорт после проверки доступа.
         logger.warning('Ошибка предзагрузки модулей навыка: %s', type(error).__name__)

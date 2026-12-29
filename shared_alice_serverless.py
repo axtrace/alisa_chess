@@ -13,7 +13,7 @@ from shared_chess.voice_request import matches_request, request_hash
 
 _init_started = time.monotonic()
 setup_logging()
-_profile = iter((preload_pilot_modules(),))
+preload_pilot_modules()
 # Списываем предзагрузку только один раз. Простой до первого запроса не учитываем.
 _init_cost = iter((time.monotonic() - _init_started,))
 HANDLER_LIMIT = 2.5
@@ -26,10 +26,6 @@ def handler(event, context):
         budget(seconds, retry_ydb=True),
         measure_skill_request('voice-ydb' if 'VOICE_YDB_PERCENT' in os.environ else 'pilot'),
     ):
-        if profile := next(_profile, None):
-            import logging
-
-            logging.getLogger('alisa_chess.metrics').info('sdk import profile', extra={'profile': profile})
         return _handle(event, context)
 
 
