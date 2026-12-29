@@ -197,6 +197,7 @@ def test_uci_overlaps_connection_and_import_but_search_waits_for_reservation(voi
         monkeypatch.setenv('VOICE_YDB_OWNER', owner)
         monkeypatch.setenv('YDB_TABLE_PREFIX', 'prod_chess_')
     process_created, imported = Event(), Event()
+    transactions = []
     init_engine = chess.engine.SimpleEngine.__init__
     initialize = chess.engine.UciProtocol.initialize
     atomic = repo.atomic
@@ -215,9 +216,10 @@ def test_uci_overlaps_connection_and_import_but_search_waits_for_reservation(voi
 
     def transact(operation):
         result = atomic(operation)
-        if operation.__name__ == 'migrate':
-            imported.set()
+        transactions.append(operation.__name__)
         if operation.__name__ == 'reserve':
+            assert result['game']['revision'] == 1
+            imported.set()
             assert not commands.exists() or 'go movetime' not in commands.read_text()
         return result
 
@@ -226,6 +228,7 @@ def test_uci_overlaps_connection_and_import_but_search_waits_for_reservation(voi
     monkeypatch.setattr('shared_chess.ydb_repository.YdbRepository', connect)
     monkeypatch.setattr(repo, 'atomic', transact)
     reply = shared_alice_serverless.handler(event, context)
+    assert transactions == ['reserve', 'commit']
     assert reply['user_state_update']['game_ref']['revision'] == 2
     assert runtime.services()[1].current(owner)['history_san'] == ['e4', 'e5']
     monkeypatch.setattr(repo, 'atomic', atomic)

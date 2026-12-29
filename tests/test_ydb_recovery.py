@@ -11,6 +11,7 @@ from shared_chess.auth import DeviceAuth
 from shared_chess.deadline import budget, can_retry_ydb
 from shared_chess.repository import SQLiteRepository, replay_safe
 from shared_chess.service import GameService
+from shared_chess.state import SharedGameState
 from shared_chess.ydb_repository import YdbRepository, YdbTransaction
 
 
@@ -133,7 +134,8 @@ def test_query_pool_replaces_timed_out_session():
 
 
 @pytest.mark.parametrize('phase', ['reserve-ack', 'before-write', 'commit-ack', 'read'])
-def test_one_turn_recovers_without_second_search(storage, monkeypatch, phase):
+@pytest.mark.parametrize('legacy', [False, True])
+def test_one_turn_recovers_without_second_search(storage, monkeypatch, phase, legacy):
     repo, owner = storage
     searches = []
 
@@ -143,15 +145,19 @@ def test_one_turn_recovers_without_second_search(storage, monkeypatch, phase):
 
     service = GameService(repo, engine=engine)
     alice = SharedAlice(service, DeviceAuth(repo))
-    start = service.execute(
-        owner,
-        'start',
-        dict(request_id=str(uuid.uuid4()), game_id=None, expected_revision=None, type='new_game', payload={}),
-    )['snapshot']
+    if legacy:
+        user = {'game_state': SharedGameState().legacy_snapshot()}
+    else:
+        start = service.execute(
+            owner,
+            'start',
+            dict(request_id=str(uuid.uuid4()), game_id=None, expected_revision=None, type='new_game', payload={}),
+        )['snapshot']
+        user = {'game_ref': {'game_id': start['game_id'], 'revision': 1, 'dialog_revision': 1}}
     event = {
         'session': {'skill_id': 'test', 'session_id': 'recover', 'message_id': 1, 'user': {'user_id': owner}},
         'request': {'command': 'e2e4', 'nlu': {'intents': {}}},
-        'state': {'user': {'game_ref': {'game_id': start['game_id'], 'revision': 1, 'dialog_revision': 1}}},
+        'state': {'user': user},
     }
     injected = []
 

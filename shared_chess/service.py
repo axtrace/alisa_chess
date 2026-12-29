@@ -172,6 +172,7 @@ class GameService:
         include_voice=False,
         recovering=False,
         from_voice_ref=False,
+        legacy_snapshot=None,
     ):
         command = Command.model_validate(command).model_dump(mode='json')
         digest = hashlib.sha256(encode(command).encode()).hexdigest()
@@ -207,7 +208,22 @@ class GameService:
                 raise ServiceError(
                     'COMMAND_EXPIRED', 'Результат старой команды уже удалён. Команда не выполнена повторно.', 410
                 )
-            player = tx.get('players', owner) or {'game_id': None, 'generation': 0}
+            player = tx.get('players', owner)
+            if legacy_snapshot is not None and not saved:
+                if player:
+                    # Нет game_ref, но другой запрос уже перенёс партию. Привязываем
+                    # команду к прочитанной ревизии и перепроверяем её при резерве.
+                    current = self._snapshot(tx, owner)
+                    bound = {
+                        **command,
+                        'game_id': current['game_id'],
+                        'expected_revision': current['revision'],
+                        'payload': {**command['payload'], 'dialog_revision': player.get('dialog_revision', 0)},
+                    }
+                    return {'resume': {'command': bound, 'reply_context': reply_context}}
+                self._write_legacy(tx, owner, legacy_snapshot, command['game_id'])
+                player = tx.get('players', owner)
+            player = player or {'game_id': None, 'generation': 0}
             same_game = command['game_id'] == player['game_id']
             game = tx.get('games', owner, player['game_id']) if same_game and player['game_id'] else None
             stale_position = command['expected_revision'] != (game['revision'] if game else None)
@@ -274,7 +290,14 @@ class GameService:
             tx.put('commands', owner, operation_id, entry)
             return {'entry': entry, 'game': game, 'dialog': self._dialog(player, game)}
 
-        reserved = self.repository.atomic(reserve)
+        try:
+            reserved = self.repository.atomic(reserve)
+        except Exception as error:
+            if legacy_snapshot is not None and not isinstance(error, ServiceError):
+                emit_counter('skill.import.error', tags={'kind': type(error).__name__})
+            raise
+        if legacy_snapshot is not None and 'entry' in reserved:
+            emit_counter('skill.import.success')
         if 'resume' in reserved:
             saved = reserved['resume']
             return self.execute(owner, operation_id, saved['command'], saved['reply_context'], include_voice=True)
@@ -460,8 +483,6 @@ class GameService:
         return result
 
     def _import_legacy(self, owner, snapshot, include_voice):
-        dialog = GameState.from_dict(snapshot).to_dict()
-        state = SharedGameState.import_legacy(snapshot) if dialog['user_color'] else None
         game_id = str(uuid.uuid4())
 
         def result(tx):
@@ -473,22 +494,28 @@ class GameService:
             player = tx.get('players', owner)
             if player:
                 return result(tx)
-            if state:
-                tx.put('games', owner, game_id, {'state': state.model_dump(), 'revision': 1})
-            tx.put(
-                'players',
-                owner,
-                '',
-                {
-                    'game_id': game_id if state else None,
-                    'generation': 1 if state else 0,
-                    'storage_mode': 'shared',
-                    'dialog': dialog,
-                    'dialog_revision': 0,
-                    'dialog_game_id': game_id if state else None,
-                    'dialog_game_revision': 1 if state else None,
-                },
-            )
+            self._write_legacy(tx, owner, snapshot, game_id)
             return result(tx)
 
         return self.repository.atomic(migrate)
+
+    @staticmethod
+    def _write_legacy(tx, owner, snapshot, game_id):
+        dialog = GameState.from_dict(snapshot).to_dict()
+        state = SharedGameState.import_legacy(snapshot) if dialog['user_color'] else None
+        if state:
+            tx.put('games', owner, game_id, {'state': state.model_dump(), 'revision': 1})
+        tx.put(
+            'players',
+            owner,
+            '',
+            {
+                'game_id': game_id if state else None,
+                'generation': 1 if state else 0,
+                'storage_mode': 'shared',
+                'dialog': dialog,
+                'dialog_revision': 0,
+                'dialog_game_id': game_id if state else None,
+                'dialog_game_revision': 1 if state else None,
+            },
+        )

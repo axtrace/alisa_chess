@@ -918,3 +918,26 @@ def test_color_question_at_same_message_id_as_d4(core):
     assert answer['text'] == 'Команду не выполнила. Вы играете белыми. Последний ход — е 6. Ваш ход.'
     assert service.current('owner')['history_san'] == ['d4', 'e6']
     assert len(calls) == 1
+
+
+def test_first_voice_move_without_ref_keeps_existing_game(core):
+    _, service, auth, searches = core
+    alice = SharedAlice(service, auth)
+    board = chess.Board()
+    board.push_san('e4')
+    board.push_san('c5')
+    current = service.import_legacy('owner', SharedGameState(initial_fen=board.fen()).legacy_snapshot())
+    event = {
+        'session': {'skill_id': 'test', 'session_id': 'legacy', 'message_id': 1, 'user': {'user_id': 'owner'}},
+        'request': {'command': 'e4e5', 'nlu': {'intents': {}}},
+        'state': {'user': {'game_state': SharedGameState().legacy_snapshot()}},
+    }
+    reply = alice.handle(event, 'owner')
+    board.push_san('e5')
+    assert searches == [board.fen()]
+    assert reply['user_state_update']['game_ref']['game_id'] == current['game_id']
+    assert alice.handle(event, 'owner') == reply
+    event['request']['command'] = 'e2e4'
+    assert 'Команду не выполнила' in alice.handle(event, 'owner')['response']['text']
+    assert service.current('owner')['revision'] == 2
+    assert len(searches) == 1
