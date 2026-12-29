@@ -49,6 +49,8 @@ def build(engine, destination, include_skill=False, *, target=None, testing_deps
     if versions and max(versions) > (2, 35):
         raise ValueError('Бинарник требует GLIBC новее 2.35')
     files = [root / name for name in COMMON]
+    if target == 'testing':
+        files.append(root / 'scripts' / 'sdk_import_probe.py')
     if target != 'production':
         if target != 'production-ydb':
             files.append(root / 'app_serverless.py')
