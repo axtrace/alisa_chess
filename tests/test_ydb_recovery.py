@@ -310,3 +310,66 @@ def test_recovery_rechecks_acquisition_budget_and_reports_initial_phase(pooled, 
     assert [m['recovery'] for m in observations] == ['ok']
     assert observations[0]['timeout_phase'] == 'acquire'
     assert observations[0]['phase'] == 'finish_read'
+
+
+@pytest.mark.parametrize('left', [0.85, 0.95, 1.08, 1.15])
+def test_slow_read_after_cold_start_leaves_time_for_recovery(pooled, monkeypatch, left):
+    repo, tx = pooled
+    clock = [0.0]
+    monkeypatch.setattr('shared_chess.deadline.time.monotonic', lambda: clock[0])
+    observations = []
+    monkeypatch.setattr('metrics.emit_histogram', lambda name, value, tags: observations.append(tags))
+    session = repo.pool.checkout.return_value.__enter__.return_value
+    session.session_id = 'first'
+    session.node_id = 1
+
+    def execute(*args, settings, **kwargs):
+        if tx.execute.call_count == 1:
+            # Первый SELECT исчерпал свой лимит. Выход из контекста тоже занимает время.
+            clock[0] += settings.timeout + 0.025
+            session.session_id = 'next'
+            session.node_id = 2
+            raise repo.ydb.issues.DeadlineExceed('read')
+        assert 0.09 <= settings.timeout <= 2.5 - clock[0] + 1e-6
+        clock[0] += 0.09
+        return MagicMock()
+
+    tx.execute.side_effect = execute
+
+    @replay_safe
+    def read(t):
+        return t.get('players', 'test')
+
+    with budget(2.5, retry_ydb=True):
+        clock[0] = 2.5 - left
+        assert repo.atomic(read) is None
+        assert not can_retry_ydb()
+        assert clock[0] < 2.5
+    assert tx.execute.call_count == 3
+    assert observations[0]['recovery'] == 'ok'
+    assert observations[0]['retry_session'] == 'changed'
+    assert observations[0]['retry_node'] == 'changed'
+
+
+@pytest.mark.parametrize('safe,voice,seconds', [(True, True, 0.7), (False, True, 1.0), (True, False, 1.0)])
+def test_read_without_room_or_permission_keeps_full_budget(pooled, safe, voice, seconds):
+    repo, tx = pooled
+
+    def read(t):
+        return t.get('players', 'test')
+
+    with budget(seconds, retry_ydb=voice):
+        repo.atomic(replay_safe(read) if safe else read)
+    assert tx.execute.call_args_list[0].kwargs['settings'].timeout == pytest.approx(seconds, abs=0.05)
+
+
+def test_short_budget_does_not_cut_write_timeout(pooled):
+    repo, tx = pooled
+
+    @replay_safe
+    def write(t):
+        t.put('players', 'test', '', {})
+
+    with budget(1.0, retry_ydb=True):
+        repo.atomic(write)
+    assert tx.execute.call_args.kwargs['settings'].timeout == pytest.approx(1.0, abs=0.05)
