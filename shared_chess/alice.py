@@ -111,19 +111,37 @@ class SharedAlice:
                 or validator.validate_whatcanyoudo()
                 or text == 'продолжить'
             )
+            direct = (
+                not reading and not confirmation and not (self.pairing_enabled and (code or saved.get('pairing_code')))
+            )
+            snapshot = user.get('game_state')
+            legacy = None
             if (
-                expected
+                direct
+                and 'game_ref' not in user
+                and isinstance(snapshot, dict)
+                and snapshot.get('skill_state') == SkillState.WAITING_MOVE
+                and snapshot.get('user_color') in ('WHITE', 'BLACK')
+            ):
+                # Новый ID стабилен при повторе транзакции. Уже существующая партия имеет приоритет.
+                expected = {'game_id': str(uuid.uuid4()), 'revision': 1, 'dialog_revision': 0}
+                legacy = snapshot
+            if (
+                direct
+                and expected
                 and expected.get('game_id')
                 and type(expected.get('revision')) is int
                 and type(expected.get('dialog_revision')) is int
-                and not reading
-                and not confirmation
-                and not (self.pairing_enabled and (code or saved.get('pairing_code')))
             ):
-                # Ссылка задаёт только ожидаемые ревизии. Позицию берём из БД при резервировании.
                 command = self._voice_command(operation_id, session, request, expected)
                 result = self.service.execute(
-                    owner, operation_id, command, context, include_voice=True, from_voice_ref=True
+                    owner,
+                    operation_id,
+                    command,
+                    context,
+                    include_voice=True,
+                    from_voice_ref=True,
+                    legacy_snapshot=legacy,
                 )
                 return self._command_reply(session, user, result)
             entry, voice = self.service.voice_input(owner, operation_id)

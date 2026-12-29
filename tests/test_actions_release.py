@@ -73,6 +73,7 @@ def pipeline(monkeypatch, tmp_path):
             assert ('--service-account-id' in args) == (bool(tag) or release.os.environ['TARGET'] == 'production-ydb')
             assert ('--tags' in args) == bool(tag)
             state['environment'] = dict(item.split('=', 1) for item in args[args.index('--environment') + 1].split(','))
+            state['resources'] = {'memory': str(int(args[args.index('--memory') + 1].removesuffix('GB')) * 1024**3)}
             state['entrypoint'] = published_entry
             if '--service-account-id' in args:
                 state['service_account_id'] = args[args.index('--service-account-id') + 1]
@@ -273,3 +274,14 @@ def test_personal_pilot_cannot_replace_owner_or_skip_a_stage(prod_rollout, monke
     monkeypatch.setenv('ROLLOUT_PERCENT', '1')
     release.publish()
     assert state['environment']['VOICE_YDB_OWNER'] == owner
+
+
+def test_testing_memory_transition_is_pinned(pipeline):
+    calls, state = pipeline('testing')
+    state['resources'] = {'memory': str(2 * 1024**3)}
+    with pytest.raises(RuntimeError, match='resources'):
+        release.publish()
+    assert not any('put-object' in c for c in calls)
+    state['id'] = 'd4e9c00s5a8tu5cr20lo'
+    release.publish()
+    assert state['resources'] == {'memory': str(8 * 1024**3)}
