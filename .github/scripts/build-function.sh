@@ -41,23 +41,35 @@ unzip -q dist/function.zip -d "$work/app"
 python -m venv "$work/venv"
 cd "$work/app"
 if [[ "$target" == testing ]]; then
-  # Verify the unpacked artifact without pip or a writable cache. Fail on source recompilation.
-  "$work/venv/bin/python" -B - <<'PY'
+  # Use the same entry point as the pilot, without pip, external packages or a writable cache.
+  SHARED_GAMES_ENABLED=true CHESS_STORAGE=ydb SHARED_ALICE_AUTH=dialogs_iam "$work/venv/bin/python" -B - <<'PY'
+import os
 import sys
+import zipimport
 from pathlib import Path
 
 root = Path.cwd()
+archive = root / 'ydb-sdk.zip'
+assert archive.is_file() and not (root / 'ydb').exists()
+assert not list(root.rglob('*.pyc'))
+
+compiled = []
 def verify_cache(event, args):
-    if event == 'compile' and isinstance(args[1], str) and args[1].startswith(str(root) + '/'):
-        raise RuntimeError(f'Unexpected source compilation: {args[1]}')
+    if event == 'compile' and isinstance(args[1], str) and args[1].startswith(str(archive) + os.sep):
+        compiled.append(args[1])
 
 sys.addaudithook(verify_cache)
-import ydb, chess, pydantic, shared_alice_serverless
+import shared_alice_serverless
+import ydb, chess, pydantic
 from shared_chess import dialog
 
-for module in (ydb, chess, pydantic, shared_alice_serverless, dialog):
+assert isinstance(ydb.__loader__, zipimport.zipimporter)
+assert not compiled, compiled
+for name, module in sys.modules.copy().items():
+    if name == 'ydb' or name.startswith('ydb.'):
+        assert Path(module.__file__).is_relative_to(archive) and module.__file__.endswith('.pyc'), name
+for module in (chess, pydantic, shared_alice_serverless, dialog):
     assert Path(module.__file__).is_relative_to(root)
-    assert Path(module.__cached__).is_file()
 PY
 else
   "$work/venv/bin/python" -m pip install -q -r requirements.txt

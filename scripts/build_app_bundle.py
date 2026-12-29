@@ -3,7 +3,7 @@
 
 import argparse
 import hashlib
-import importlib.util
+import io
 import py_compile
 import re
 import struct
@@ -72,42 +72,57 @@ def build(engine, destination, include_skill=False, *, target=None, testing_deps
             license_file = engine.parent / 'COPYING'
         source = 'Stockfish 19. https://github.com/official-stockfish/Stockfish/tree/sf_19\n'
 
-    def write(name, data, mode=0o100644):
+    def write(archive, name, data, mode=0o100644, *, compression=zipfile.ZIP_DEFLATED):
         # Fixed timestamps, modes and order make the digest independent of checkout time.
         info = zipfile.ZipInfo(name)
         info.create_system = 3
         info.external_attr = mode << 16
-        bundle.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+        archive.writestr(info, data, compress_type=compression)
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     members = {path.relative_to(root).as_posix(): path for path in sorted(files)}
+    sdk = {}
     if testing_deps is not None:
         for path in sorted(testing_deps.rglob('*')):
             relative = path.relative_to(testing_deps)
             if relative.parts[0] == 'bin' or '__pycache__' in relative.parts or not path.is_file():
                 continue
             name = relative.as_posix()
-            if name in members or name in ('requirements.txt', 'stockfish'):
+            if name in members or name in ('requirements.txt', 'stockfish', 'ydb-sdk.zip'):
                 raise ValueError(f'Package collision: {name}')
-            members[name] = path
+            if relative.parts[0] == 'ydb':
+                if path.suffix in ('.so', '.pyd', '.dylib'):
+                    raise ValueError(f'Native module cannot be loaded from ZIP: {name}')
+                sdk[name] = path
+            else:
+                members[name] = path
+        if 'ydb/__init__.py' not in sdk:
+            raise ValueError('Missing YDB SDK')
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(destination, 'w') as bundle:
         for name, path in members.items():
-            write(name, path.read_bytes())
-            if testing_deps is not None and name.endswith('.py'):
-                output = Path(tmp) / 'module.pyc'
-                py_compile.compile(
-                    path,
-                    cfile=str(output),
-                    dfile=name,
-                    doraise=True,
-                    invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH,
-                )
-                write(importlib.util.cache_from_source(name), output.read_bytes())
+            write(bundle, name, path.read_bytes())
         if testing_deps is None:
-            write('requirements.txt', (root / requirements).read_bytes())
-        write('stockfish', raw, 0o100755)
-        write('STOCKFISH_COPYING.txt', license_file.read_bytes())
-        write('STOCKFISH_SOURCE.txt', source.encode())
+            write(bundle, 'requirements.txt', (root / requirements).read_bytes())
+        else:
+            # zipimport читает соседние .pyc, а не __pycache__. Сжимаем только внешний ZIP.
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, 'w') as archive:
+                for name, path in sdk.items():
+                    write(archive, name, path.read_bytes(), compression=zipfile.ZIP_STORED)
+                    if name.endswith('.py'):
+                        output = Path(tmp) / 'module.pyc'
+                        py_compile.compile(
+                            path,
+                            cfile=str(output),
+                            dfile=name,
+                            doraise=True,
+                            invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH,
+                        )
+                        write(archive, name + 'c', output.read_bytes(), compression=zipfile.ZIP_STORED)
+            write(bundle, 'ydb-sdk.zip', buffer.getvalue())
+        write(bundle, 'stockfish', raw, 0o100755)
+        write(bundle, 'STOCKFISH_COPYING.txt', license_file.read_bytes())
+        write(bundle, 'STOCKFISH_SOURCE.txt', source.encode())
     return hashlib.sha256(destination.read_bytes()).hexdigest()
 
 
