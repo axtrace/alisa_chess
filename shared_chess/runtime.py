@@ -2,6 +2,7 @@
 
 import logging
 import os
+import sys
 from contextlib import nullcontext
 from functools import lru_cache
 from importlib import import_module
@@ -38,8 +39,20 @@ def preload_pilot_modules():
     if not _voice_ydb() or 'VOICE_YDB_PERCENT' in os.environ:
         return
     try:
+        archive = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ydb-sdk.zip')
+        if os.path.isfile(archive) and archive not in sys.path:
+            sys.path.insert(0, archive)
         # Импорт диалога совмещаем с подключением драйвера в services().
-        import_module('ydb')
+        sdk = import_module('ydb')
+        if archive in sys.path:
+            # В облаке кеш из обычного __pycache__ уже заменялся после сборки.
+            modules = [m for name, m in sys.modules.copy().items() if name == 'ydb' or name.startswith('ydb.')]
+            cached = sum(
+                path.startswith(archive + os.sep) and path.endswith('.pyc')
+                for module in modules
+                if (path := getattr(module, '__file__', None))
+            )
+            return {'modules': len(modules), 'bytecode': cached, 'loader': type(sdk.__loader__).__name__}
     except Exception as error:
         # Обычный путь повторит импорт после проверки доступа.
         logger.warning('Ошибка предзагрузки модулей навыка: %s', type(error).__name__)

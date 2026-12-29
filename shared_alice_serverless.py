@@ -1,5 +1,6 @@
 """Опциональная точка входа голосового навыка с fail-closed авторизацией общего режима."""
 
+import logging
 import os
 import time
 
@@ -13,7 +14,7 @@ from shared_chess.voice_request import matches_request, request_hash
 
 _init_started = time.monotonic()
 setup_logging()
-preload_pilot_modules()
+_sdk_info = iter((preload_pilot_modules(),))
 # Списываем предзагрузку только один раз. Простой до первого запроса не учитываем.
 _init_cost = iter((time.monotonic() - _init_started,))
 HANDLER_LIMIT = 2.5
@@ -26,6 +27,8 @@ def handler(event, context):
         budget(seconds, retry_ydb=True),
         measure_skill_request('voice-ydb' if 'VOICE_YDB_PERCENT' in os.environ else 'pilot'),
     ):
+        if sdk_info := next(_sdk_info, None):
+            logging.getLogger('alisa_chess.metrics').info('ydb sdk archive', extra={'sdk': sdk_info})
         return _handle(event, context)
 
 
