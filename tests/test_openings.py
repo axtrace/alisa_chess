@@ -127,3 +127,17 @@ def test_fallback_keeps_level_and_position(tmp_path, monkeypatch, line):
     assert openings.opening_or_stockfish(board, 19) == engine.return_value
     engine.assert_called_once_with(board, 19)
     assert board.fen() == before
+
+
+def test_transposition_respects_game_depth(monkeypatch):
+    board = chess.Board()
+    for san in 'Nf3 Nf6 Ng1 Ng8'.split():
+        board.push_san(san)
+    # Та же расстановка, очередь хода и права рокировки, но уже третий ход.
+    monkeypatch.setattr(openings, 'BOOK_MOVES', 2)
+    assert openings.book_move(chess.Board(), 12, probe=True) is not None
+    assert openings.book_move(board, 12, probe=True) is None
+    assert openings.book_move(board, 12) is None
+    monkeypatch.setattr(openings, 'BOOK_MOVES', 3)
+    assert openings.book_move(board, 12, probe=True) == openings.book_move(chess.Board(), 12, probe=True)
+    assert openings.book_move(board, 12) in board.legal_moves
